@@ -1,0 +1,39 @@
+{
+  "Version": 1,
+  "Difficulty": 1,
+  "Chain": [
+    {
+      "Index": 0,
+      "TimeStamp": "2024-01-01T00:00:00Z",
+      "PreviousHash": "0",
+      "Hash": "0948b83e51f48ccdeb6b2e3e1175f336363ac9de0044bf9bdfb83cfba15d60d6",
+      "Nonce": 2,
+      "Difficulty": 1,
+      "Transactions": [],
+      "CoinbaseTransaction": null,
+      "MerkleRoot": "",
+      "MiningDuration": "00:00:00.0163762"
+    }
+  ],
+  "Mempool": [],
+  "Wallets": [
+    {
+      "Name": "Alice",
+      "PrivateKey": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgFRE8z4dQE/pEgvw6J/pnToqWBZPUDd/whsHgUesJbSChRANCAATBr8/jGaBsif9xxPHLSk0n6k/D85kTJ/q1ooJRK84xzugUlYHLdS/jfKv3Am92lbenmcWF2KMIT8FXd6s/FLWH"
+    },
+    {
+      "Name": "Bob",
+      "PrivateKey": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgpcjodFDiQ22Mg1DsJg55kTyyA31mVFFut7MHStQf26ihRANCAAQg8yJWapgT8N7fEyuvW/C1YdrZDL\u002BnQaMCU2CBsAEX9t/ysy89sXppZZTFHTF1Sx7cQlXDZrYiLeGar/qNIpR9"
+    },
+    {
+      "Name": "Charlie",
+      "PrivateKey": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgwEbKHYCX0zZNZwJGL6tz4N5RjIqmdow03E7SM7isdjmhRANCAAQNIqABhYqcH\u002BT/6awXDihujS/xmtI1ktFjBP8Nbblwha9rhJoOh\u002BEksYJSJIodWeuaRpfDhNSTAo5LJ8BeAW2c"
+    },
+    {
+      "Name": "Miner",
+      "PrivateKey": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgVRbkZmxfW5p/hHyxMDEU6r7\u002BwpbwlL9IrYo5lIjhsxShRANCAAQXxz2zEVNw6g9JRU5onLor3AzlstZi4cARjeJgvry3\u002B5ODmQ7F8nJ35ay9CXOVXuBJAK5QSOlBuZ0pzYOYfZNG"
+    }
+  ],
+  "ActiveWalletAddress": "eb3875b3d45e8f7f",
+  "Peers": []
+}
