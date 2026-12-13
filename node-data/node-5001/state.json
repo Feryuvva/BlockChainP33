@@ -1,0 +1,166 @@
+{
+  "Version": 1,
+  "Difficulty": 1,
+  "Chain": [
+    {
+      "Index": 0,
+      "TimeStamp": "2024-01-01T00:00:00Z",
+      "PreviousHash": "0",
+      "Hash": "04beda36848a8671d1d40dfd56dec9952962dc4b74e56355af8e44255518d689",
+      "Nonce": 0,
+      "Difficulty": 1,
+      "Transactions": [],
+      "CoinbaseTransaction": null,
+      "MerkleRoot": "",
+      "MiningDuration": "00:00:00"
+    },
+    {
+      "Index": 1,
+      "TimeStamp": "2026-12-13T21:23:10.820329Z",
+      "PreviousHash": "04beda36848a8671d1d40dfd56dec9952962dc4b74e56355af8e44255518d689",
+      "Hash": "0e83abd2763d0453dea248195c6e1a8d8cf8e7f208b4623cd6086a8d9ca50535",
+      "Nonce": 26,
+      "Difficulty": 1,
+      "Transactions": [],
+      "CoinbaseTransaction": {
+        "Id": "cb-1-043558cb",
+        "From": "",
+        "To": "52dc23b592add851",
+        "Amount": 50,
+        "Fee": 0,
+        "TimeStamp": "2026-12-13T21:23:10.8201718Z",
+        "IsCoinbase": true,
+        "PublicKey": "",
+        "Signature": ""
+      },
+      "MerkleRoot": "",
+      "MiningDuration": "00:00:00.0040549"
+    },
+    {
+      "Index": 2,
+      "TimeStamp": "2026-12-13T21:35:48.0538602Z",
+      "PreviousHash": "0e83abd2763d0453dea248195c6e1a8d8cf8e7f208b4623cd6086a8d9ca50535",
+      "Hash": "02b05382cc6420c35a788d9f9b0bce78e261b5034d01b1688ced3943b6101bc9",
+      "Nonce": 38,
+      "Difficulty": 1,
+      "Transactions": [],
+      "CoinbaseTransaction": {
+        "Id": "cb-2-a410ac88",
+        "From": "",
+        "To": "52dc23b592add851",
+        "Amount": 50,
+        "Fee": 0,
+        "TimeStamp": "2026-12-13T21:35:48.0538516Z",
+        "IsCoinbase": true,
+        "PublicKey": "",
+        "Signature": ""
+      },
+      "MerkleRoot": "",
+      "MiningDuration": "00:00:00.0034058"
+    },
+    {
+      "Index": 3,
+      "TimeStamp": "2026-12-13T21:36:52.9033525Z",
+      "PreviousHash": "02b05382cc6420c35a788d9f9b0bce78e261b5034d01b1688ced3943b6101bc9",
+      "Hash": "0ce1293eea0be9439e49f1bb2894c2bb0bd9d8d0b7ea9db19471f0a356d08bb7",
+      "Nonce": 13,
+      "Difficulty": 1,
+      "Transactions": [],
+      "CoinbaseTransaction": {
+        "Id": "cb-3-674174a5",
+        "From": "",
+        "To": "f0367481ec40e067",
+        "Amount": 50,
+        "Fee": 0,
+        "TimeStamp": "2026-12-13T21:36:52.9033453Z",
+        "IsCoinbase": true,
+        "PublicKey": "",
+        "Signature": ""
+      },
+      "MerkleRoot": "",
+      "MiningDuration": "00:00:00.0034703"
+    },
+    {
+      "Index": 4,
+      "TimeStamp": "2026-12-13T21:45:57.1688531Z",
+      "PreviousHash": "0ce1293eea0be9439e49f1bb2894c2bb0bd9d8d0b7ea9db19471f0a356d08bb7",
+      "Hash": "05ae8188a13d1697c210670453b0ec53f7385c3314c876429458a0c9c85dc4af",
+      "Nonce": 6,
+      "Difficulty": 1,
+      "Transactions": [],
+      "CoinbaseTransaction": {
+        "Id": "cb-4-bde83faf",
+        "From": "",
+        "To": "f0367481ec40e067",
+        "Amount": 50,
+        "Fee": 0,
+        "TimeStamp": "2026-12-13T21:45:57.168845Z",
+        "IsCoinbase": true,
+        "PublicKey": "",
+        "Signature": ""
+      },
+      "MerkleRoot": "",
+      "MiningDuration": "00:00:00.0030154"
+    },
+    {
+      "Index": 5,
+      "TimeStamp": "2026-12-13T21:46:01.5230084Z",
+      "PreviousHash": "05ae8188a13d1697c210670453b0ec53f7385c3314c876429458a0c9c85dc4af",
+      "Hash": "0ddd00c9ee1408d07911c09c35c30cc4427f2b1c5b41ba1907fea955e21cde36",
+      "Nonce": 0,
+      "Difficulty": 1,
+      "Transactions": [],
+      "CoinbaseTransaction": {
+        "Id": "cb-5-d1131b5c",
+        "From": "",
+        "To": "c42d2f205d5a5c70",
+        "Amount": 50,
+        "Fee": 0,
+        "TimeStamp": "2026-12-13T21:46:01.5230013Z",
+        "IsCoinbase": true,
+        "PublicKey": "",
+        "Signature": ""
+      },
+      "MerkleRoot": "",
+      "MiningDuration": "00:00:00.0031129"
+    }
+  ],
+  "Mempool": [],
+  "Wallets": [
+    {
+      "Name": "Alice",
+      "PrivateKey": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg4nOexgrgQ2DMkLTZtIlmflhxvTL7vde848QcFahMciuhRANCAASsVAgXi5s7\u002Bm693uquRizmZ9EiAYJnfzjRd\u002BWuSipt\u002B8dNVx/aSoHtVqZa0JpcJ29nOQ\u002BUy0OxXOj4021sHAM3"
+    },
+    {
+      "Name": "Bob",
+      "PrivateKey": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg\u002Bweh8t/5DpDs1mcu\u002B4CBDufAtHMijznraK61BD8rOwyhRANCAATdQvovS/hkNaOeA8Vwdi1tpJ/6\u002BHzHdgaLyP9\u002BFMQTTB2aLY3QW\u002BFkvRKvZQgvYIH5NujAiieZ7/hAvaCk\u002Bnec"
+    },
+    {
+      "Name": "Charlie",
+      "PrivateKey": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgkzgiM5p/lYQEhgY2/XB5OR4g0SL8xIQ6YzZGmPw4mTqhRANCAARqd8ykDR8iuUvL2/q0bHiPDlvC9uoviYqjyLgSok5\u002BtI4Mmmx4x6SPOnRmDLQuvOaVjez35Dg5x\u002BpcLmMT3KO0"
+    },
+    {
+      "Name": "Miner",
+      "PrivateKey": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQguIygXe94OQWExWnWkOkWyo9vpByS1uAM7BJVczo/g8KhRANCAAQ2caLlig\u002BqZImXerOUdcff2VZLAJ5P0SEZO5nEJf3vWw1zkYj\u002BY7Y86aEzldAi8cA/9FliqvNvz85KvtpJ4S0J"
+    },
+    {
+      "Name": "Vlad",
+      "PrivateKey": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgVuWLTdZrm5VtxparS5w7u8umILUlLcWd18EhjTron8ChRANCAAQW6BsHU4fjp3F8JDUOVYzbR5s8zCGzYz5Mmk9yq3RJheF2jvUnBqjUis\u002BjUFwcY3ccfemN9aEQgH8dBn3HhWDP"
+    }
+  ],
+  "ActiveWalletAddress": "52dc23b592add851",
+  "Peers": [
+    {
+      "Ip": "127.0.0.1",
+      "Port": 5000,
+      "IsOnline": true,
+      "LatencyMilliseconds": 11.424
+    },
+    {
+      "Ip": "127.0.0.1",
+      "Port": 5002,
+      "IsOnline": true,
+      "LatencyMilliseconds": 0.6799
+    }
+  ]
+}

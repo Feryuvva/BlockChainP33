@@ -1,7 +1,5 @@
-
 using System.Globalization;
 using System.Net;
-using System.Net.Sockets;
 using BlockChainP33;
 
 // ============================================================
@@ -28,6 +26,38 @@ if (!int.TryParse(
 {
     throw new ArgumentException("Invalid local port.");
 }
+
+// The listener accepts connections on all local network interfaces.
+// Other nodes connect using this advertised address.
+
+Console.WriteLine();
+Console.WriteLine("ADVERTISED ADDRESS");
+Console.WriteLine("----------------------------------------");
+Console.WriteLine("127.0.0.1       - another node on this computer");
+Console.WriteLine("192.168.x.x     - another computer in your LAN");
+Console.WriteLine("Public IP/DNS   - nodes connecting over the Internet");
+Console.WriteLine();
+
+Console.Write(
+    "Advertised IP/hostname (empty = auto-detect LAN IPv4): "
+);
+
+var advertisedHostInput = Console.ReadLine()?.Trim() ?? "";
+
+var advertisedHost = string.IsNullOrWhiteSpace(advertisedHostInput)
+    ? DetectAdvertisedHost()
+    : advertisedHostInput;
+
+if (!IsValidHost(advertisedHost))
+{
+    throw new ArgumentException(
+        "Invalid advertised IP address or hostname."
+    );
+}
+
+Console.WriteLine(
+    $"[P2P] This node will advertise: {advertisedHost}:{localPort}"
+);
 
 var storage = new NodeStorage(localPort);
 
@@ -161,7 +191,8 @@ var stateLock = new object();
 using var p2pService = new P2PService(
     blockChain,
     localPort,
-    transactionPool
+    transactionPool,
+    advertisedHost
 );
 
 // Restore known peers.
@@ -177,16 +208,20 @@ if (restoredState is not null)
     }
 }
 
-// Bootstrap node.
+// ============================================================
+// BOOTSTRAP NODE
+// ============================================================
 
 Console.WriteLine();
 Console.WriteLine("BOOTSTRAP NODE");
 
-Console.Write("Bootstrap node IP (empty to skip): ");
+Console.Write(
+    "Bootstrap node IP/hostname (empty to skip): "
+);
 
-var bootstrapIp = Console.ReadLine()?.Trim() ?? "";
+var bootstrapHost = Console.ReadLine()?.Trim() ?? "";
 
-if (!string.IsNullOrWhiteSpace(bootstrapIp))
+if (!string.IsNullOrWhiteSpace(bootstrapHost))
 {
     Console.Write("Bootstrap node port: ");
 
@@ -196,7 +231,10 @@ if (!string.IsNullOrWhiteSpace(bootstrapIp))
             CultureInfo.InvariantCulture,
             out var bootstrapPort))
     {
-        TryAddPeer(bootstrapIp, bootstrapPort);
+        TryAddPeer(
+            bootstrapHost,
+            bootstrapPort
+        );
     }
     else
     {
@@ -206,14 +244,26 @@ if (!string.IsNullOrWhiteSpace(bootstrapIp))
 
 p2pService.StateChanged += HandleP2PStateChanged;
 
+// ============================================================
+// START P2P LISTENER AND DISCOVERY
+// ============================================================
+
+bool p2pStarted = false;
+
 try
 {
     p2pService.StartListening();
+
+    p2pStarted = true;
+
+    Console.WriteLine("[P2P] Node is listening.");
+
+    await p2pService.BootstrapAsync();
 }
-catch (SocketException exception)
+catch (Exception exception)
 {
     Console.WriteLine(
-        $"[WARNING] Cannot start P2P listener: {exception.Message}"
+        $"[WARNING] P2P initialization failed: {exception.Message}"
     );
 }
 
@@ -243,6 +293,10 @@ while (!exitRequested)
     );
 
     Console.WriteLine(
+        $"Advertised address: {advertisedHost}"
+    );
+
+    Console.WriteLine(
         $"Blocks: {blockChain.Chain.Count}"
     );
 
@@ -260,6 +314,10 @@ while (!exitRequested)
 
     Console.WriteLine(
         $"Mempool: {transactionPool.Transactions.Count}"
+    );
+
+    Console.WriteLine(
+        $"Known peers: {p2pService.GetPeerSnapshot().Count}"
     );
 
     Console.WriteLine("----------------------------------------");
@@ -356,7 +414,7 @@ while (!exitRequested)
                         $"Mining failed: {exception.Message}"
                     );
 
-                    // Return transactions to the mempool.
+                    // Return transactions to the Mempool.
 
                     foreach (var transaction in transactions)
                     {
@@ -373,12 +431,22 @@ while (!exitRequested)
             {
                 try
                 {
-                    await p2pService.SendBroadcastAsync(
-                        "block",
-                        minedBlock
-                    );
+                    if (p2pStarted)
+                    {
+                        await p2pService.BroadcastBlockAsync(
+                            minedBlock
+                        );
 
-                    Console.WriteLine("[P2P] Block broadcast completed.");
+                        Console.WriteLine(
+                            "[P2P] Block broadcast completed."
+                        );
+                    }
+                    else
+                    {
+                        Console.WriteLine(
+                            "[P2P] Listener is unavailable. Block was not broadcast."
+                        );
+                    }
                 }
                 catch (Exception exception)
                 {
@@ -486,6 +554,23 @@ while (!exitRequested)
                     Console.WriteLine(
                         $"Transaction ID: {transaction.Id}"
                     );
+
+                    if (p2pStarted)
+                    {
+                        await p2pService.BroadcastTransactionAsync(
+                            transaction
+                        );
+
+                        Console.WriteLine(
+                            "[P2P] Transaction broadcast completed."
+                        );
+                    }
+                    else
+                    {
+                        Console.WriteLine(
+                            "[P2P] Listener is unavailable. Transaction remains local."
+                        );
+                    }
                 }
                 else
                 {
@@ -785,7 +870,15 @@ while (!exitRequested)
 
         case "10":
         {
-            await p2pService.CheckPeersAsync();
+            if (p2pStarted)
+            {
+                await p2pService.CheckPeersAsync();
+            }
+            else
+            {
+                Console.WriteLine("[P2P] Listener is not running.");
+            }
+
             break;
         }
 
@@ -1033,9 +1126,9 @@ while (!exitRequested)
 
         case "15":
         {
-            Console.Write("Peer IP: ");
+            Console.Write("Peer IP/hostname: ");
 
-            var ip = Console.ReadLine()?.Trim() ?? "";
+            var peerHost = Console.ReadLine()?.Trim() ?? "";
 
             Console.Write("Peer port: ");
 
@@ -1049,7 +1142,10 @@ while (!exitRequested)
                 break;
             }
 
-            TryAddPeer(ip, peerPort);
+            TryAddPeer(
+                peerHost,
+                peerPort
+            );
 
             break;
         }
@@ -1152,7 +1248,7 @@ void RevalidateMempool()
         var confirmedIds = blockChain.Chain
             .SelectMany(block => block.Transactions)
             .Select(transaction => transaction.Id)
-            .ToHashSet(StringComparer.Ordinal);
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         var rejected = transactionPool.Revalidate(
             blockChain.GetBalances(),
@@ -1168,12 +1264,15 @@ void RevalidateMempool()
     }
 }
 
-bool TryAddPeer(string ip, int port, bool showMessage = true)
+bool TryAddPeer(
+    string host,
+    int port,
+    bool showMessage = true)
 {
-    if (!IPAddress.TryParse(ip, out var address))
+    if (!IsValidHost(host))
     {
         if (showMessage)
-            Console.WriteLine("Invalid IP address.");
+            Console.WriteLine("Invalid IP address or hostname.");
 
         return false;
     }
@@ -1186,47 +1285,22 @@ bool TryAddPeer(string ip, int port, bool showMessage = true)
         return false;
     }
 
-    if (address.Equals(IPAddress.Any) ||
-        address.Equals(IPAddress.IPv6Any))
+    if (!p2pService.TryAddPeer(host, port))
     {
         if (showMessage)
-            Console.WriteLine("Wildcard addresses cannot be used as peers.");
+        {
+            Console.WriteLine(
+                "Peer was not added. It may be a duplicate, this node itself, or the peer limit may have been reached."
+            );
+        }
 
         return false;
     }
-
-    if (port == localPort && IPAddress.IsLoopback(address))
-    {
-        if (showMessage)
-            Console.WriteLine("Cannot add this node as its own peer.");
-
-        return false;
-    }
-
-    var normalizedIp = address.ToString();
-
-    if (p2pService.GetPeerSnapshot().Any(peer =>
-            peer.Port == port &&
-            string.Equals(
-                peer.Ip,
-                normalizedIp,
-                StringComparison.OrdinalIgnoreCase)))
-    {
-        if (showMessage)
-            Console.WriteLine("Peer already exists.");
-
-        return false;
-    }
-
-    p2pService.AddPeer(
-        normalizedIp,
-        port.ToString(CultureInfo.InvariantCulture)
-    );
 
     if (showMessage)
     {
         Console.WriteLine(
-            $"[P2P] Added peer {normalizedIp}:{port}"
+            $"[P2P] Added peer {host}:{port}"
         );
     }
 
@@ -1237,4 +1311,47 @@ bool IsValidAddress(string address)
 {
     return address.Length == 16 &&
            address.All(Uri.IsHexDigit);
+}
+
+bool IsValidHost(string host)
+{
+    if (string.IsNullOrWhiteSpace(host))
+        return false;
+
+    host = host.Trim();
+
+    if (host.Length > 253 || host.Any(char.IsWhiteSpace))
+        return false;
+
+    if (IPAddress.TryParse(host, out var address))
+    {
+        return !address.Equals(IPAddress.Any) &&
+               !address.Equals(IPAddress.IPv6Any);
+    }
+
+    return Uri.CheckHostName(host) == UriHostNameType.Dns;
+}
+
+string DetectAdvertisedHost()
+{
+    try
+    {
+        var addresses = Dns.GetHostAddresses(
+            Dns.GetHostName()
+        );
+
+        var ipv4 = addresses.FirstOrDefault(address =>
+            address.AddressFamily ==
+                System.Net.Sockets.AddressFamily.InterNetwork &&
+            !IPAddress.IsLoopback(address));
+
+        if (ipv4 is not null)
+            return ipv4.ToString();
+    }
+    catch
+    {
+        // Fall back to loopback.
+    }
+
+    return IPAddress.Loopback.ToString();
 }

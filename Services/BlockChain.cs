@@ -1,9 +1,15 @@
+using System.Numerics;
+using System.Security.Cryptography;
+using System.Text.Json;
 
 namespace BlockChainP33;
 
 public class BlockChain
 {
     private const decimal BlockReward = 50m;
+
+    private static readonly DateTime GenesisTimestamp =
+        new(2024, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
     private readonly HashingService _hashingService = new();
     private readonly MerkleService _merkleService = new();
@@ -18,51 +24,169 @@ public class BlockChain
     public BlockChain(int difficulty = 4, int? miningWorkers = null)
     {
         if (difficulty is < 0 or > 64)
+        {
             throw new ArgumentOutOfRangeException(
                 nameof(difficulty),
                 "Difficulty must be between 0 and 64."
             );
+        }
 
         Difficulty = difficulty;
 
         _miningService = new MiningService(miningWorkers);
 
+        var genesis = CreateGenesisBlock(difficulty);
+
+        Chain.Add(genesis);
+    }
+
+    // ============================================================
+    // CREATE DETERMINISTIC GENESIS BLOCK
+    // ============================================================
+
+    private Block CreateGenesisBlock(int difficulty)
+    {
         var genesis = new Block
         {
             Index = 0,
-            TimeStamp = new DateTime(
-                2024, 1, 1, 0, 0, 0, DateTimeKind.Utc
-            ),
+            TimeStamp = GenesisTimestamp,
             PreviousHash = "0",
-            Difficulty = difficulty
+            Difficulty = difficulty,
+            Transactions = new List<Transaction>(),
+            CoinbaseTransaction = null
         };
 
         genesis.MerkleRoot = _merkleService.ComputeRoot(
             genesis.Transactions
         );
 
-        _miningService.MineBlock(genesis, Difficulty);
+        long nonce = 0;
 
-        Chain.Add(genesis);
+        while (true)
+        {
+            genesis.Nonce = nonce;
+
+            var hash = _hashingService.ComputeBlockHash(genesis);
+
+            if (hash.StartsWith(
+                    new string('0', difficulty),
+                    StringComparison.Ordinal))
+            {
+                genesis.Hash = hash;
+                break;
+            }
+
+            if (nonce == long.MaxValue)
+            {
+                throw new InvalidOperationException(
+                    "Unable to find a valid Genesis nonce."
+                );
+            }
+
+            nonce++;
+        }
+
+        return genesis;
     }
 
     // ============================================================
-    // GET A SAFE COPY OF THE BLOCKCHAIN
+    // SAFE BLOCKCHAIN SNAPSHOT
     // ============================================================
 
     public List<Block> GetChainSnapshot()
     {
         lock (Chain)
         {
-            var json = System.Text.Json.JsonSerializer.Serialize(Chain);
+            var json = JsonSerializer.Serialize(Chain);
 
-            return System.Text.Json.JsonSerializer.Deserialize<List<Block>>(json)
+            return JsonSerializer.Deserialize<List<Block>>(json)
                    ?? new List<Block>();
         }
     }
 
     // ============================================================
-    // SYNCHRONIZE WITH A LONGER VALID CHAIN
+    // CUMULATIVE PROOF OF WORK
+    // ============================================================
+
+    private static BigInteger GetChainWork(
+        IEnumerable<Block> blocks)
+    {
+        BigInteger totalWork = BigInteger.Zero;
+
+        foreach (var block in blocks)
+        {
+            if (block is null ||
+                block.Difficulty is < 0 or > 64)
+            {
+                return BigInteger.Zero;
+            }
+
+            // Every additional hexadecimal leading zero
+            // multiplies expected mining work by 16.
+            totalWork += BigInteger.One <<
+                         (block.Difficulty * 4);
+        }
+
+        return totalWork;
+    }
+
+    // ============================================================
+    // DETERMINISTIC CHAIN COMPARISON
+    // ============================================================
+
+    public static int CompareChainPreference(
+        IReadOnlyList<Block> candidate,
+        IReadOnlyList<Block> current)
+    {
+        if (candidate is null)
+            throw new ArgumentNullException(nameof(candidate));
+
+        if (current is null)
+            throw new ArgumentNullException(nameof(current));
+
+        var candidateWork = GetChainWork(candidate);
+        var currentWork = GetChainWork(current);
+
+        int workComparison = candidateWork.CompareTo(currentWork);
+
+        if (workComparison != 0)
+            return workComparison;
+
+        // Equal cumulative work:
+        // the chain with the lexicographically smaller hash
+        // at the latest differing height wins.
+        //
+        // This gives every node the same deterministic decision.
+
+        int commonLength = Math.Min(
+            candidate.Count,
+            current.Count
+        );
+
+        for (int i = commonLength - 1; i >= 0; i--)
+        {
+            var candidateHash = candidate[i]?.Hash ?? "";
+            var currentHash = current[i]?.Hash ?? "";
+
+            int hashComparison = string.Compare(
+                currentHash,
+                candidateHash,
+                StringComparison.OrdinalIgnoreCase
+            );
+
+            if (hashComparison != 0)
+                return hashComparison;
+        }
+
+        // Normally equal work with one chain being a strict
+        // prefix of another cannot happen because every block
+        // contributes positive work. Keep a deterministic fallback.
+
+        return candidate.Count.CompareTo(current.Count);
+    }
+
+    // ============================================================
+    // SYNCHRONIZE BLOCKCHAIN / REORGANIZE FOR A BETTER CHAIN
     // ============================================================
 
     public bool TrySynchronizeChain(
@@ -88,40 +212,57 @@ public class BlockChain
 
         try
         {
-            candidate = receivedBlocks.ToList();
+            var json = JsonSerializer.Serialize(receivedBlocks);
 
-            if (candidate.Count == 0 || candidate.Any(block => block is null))
+            candidate =
+                JsonSerializer.Deserialize<List<Block>>(json)
+                ?? new List<Block>();
+
+            if (candidate.Count == 0 ||
+                candidate.Any(block => block is null))
             {
-                reason = "Received chain is empty or contains null blocks.";
+                reason =
+                    "Received chain is empty or contains null blocks.";
+
                 return false;
             }
         }
         catch (Exception exception)
         {
-            reason = exception.Message;
+            reason =
+                $"Cannot read received chain: {exception.Message}";
+
             return false;
         }
 
         lock (Chain)
         {
-            if (candidate.Count <= Chain.Count)
+            if (Chain.Count == 0)
             {
-                reason = "Received chain is not longer than the local chain.";
+                reason = "Local blockchain is empty.";
                 return false;
             }
 
-            // Existing blocks must match exactly.
-            for (int i = 0; i < Chain.Count; i++)
+            // Every node must use exactly the same Genesis block.
+            // Other blocks are allowed to belong to a different branch.
+
+            if (!string.Equals(
+                    candidate[0].Hash,
+                    Chain[0].Hash,
+                    StringComparison.OrdinalIgnoreCase))
             {
-                if (candidate[i].Hash != Chain[i].Hash)
-                {
-                    reason = $"Chain conflict at block {i}.";
-                    return false;
-                }
+                reason = "Genesis block does not match.";
+                return false;
             }
 
             var originalChain = Chain.ToList();
             var originalDifficulty = Difficulty;
+
+            // Temporarily install the candidate so that the existing
+            // full-chain validator can validate it.
+            //
+            // Chain is locked during this operation, so other operations
+            // using the same lock cannot observe this temporary state.
 
             try
             {
@@ -130,28 +271,64 @@ public class BlockChain
 
                 if (!IsChainValid())
                 {
-                    throw new InvalidDataException(
-                        "Received chain failed full validation."
-                    );
+                    Chain.Clear();
+                    Chain.AddRange(originalChain);
+
+                    Difficulty = originalDifficulty;
+
+                    reason =
+                        "Received blockchain failed full validation.";
+
+                    return false;
                 }
+
+                // The candidate is valid. Now compare its accumulated
+                // Proof-of-Work with our current chain.
+
+                int comparison = CompareChainPreference(
+                    candidate,
+                    originalChain
+                );
+
+                if (comparison <= 0)
+                {
+                    Chain.Clear();
+                    Chain.AddRange(originalChain);
+
+                    Difficulty = originalDifficulty;
+
+                    reason = comparison == 0
+                        ? "Received chain has the same work and same preference."
+                        : "Received chain has less cumulative work or loses the tie-break.";
+
+                    return false;
+                }
+
+                // Candidate wins. Keep the new chain.
 
                 Difficulty = receivedDifficulty;
 
-                reason = "Blockchain synchronized successfully.";
+                reason =
+                    $"Blockchain reorganized successfully. " +
+                    $"Old blocks: {originalChain.Count}, " +
+                    $"new blocks: {Chain.Count}.";
+
                 return true;
             }
             catch (Exception exception)
             {
                 Chain.Clear();
                 Chain.AddRange(originalChain);
+
                 Difficulty = originalDifficulty;
 
-                reason = exception.Message;
+                reason =
+                    $"Chain synchronization failed: {exception.Message}";
+
                 return false;
             }
         }
     }
-
 
     // ============================================================
     // RESTORE BLOCKCHAIN
@@ -180,18 +357,26 @@ public class BlockChain
 
         try
         {
-            candidate = savedBlocks.ToList();
+            var json = JsonSerializer.Serialize(savedBlocks);
+
+            candidate =
+                JsonSerializer.Deserialize<List<Block>>(json)
+                ?? new List<Block>();
 
             if (candidate.Count == 0 ||
                 candidate.Any(block => block is null))
             {
-                reason = "Saved blockchain is empty or contains null blocks.";
+                reason =
+                    "Saved blockchain is empty or contains null blocks.";
+
                 return false;
             }
         }
         catch (Exception exception)
         {
-            reason = $"Cannot read saved blockchain: {exception.Message}";
+            reason =
+                $"Cannot read saved blockchain: {exception.Message}";
+
             return false;
         }
 
@@ -220,8 +405,6 @@ public class BlockChain
             }
             catch (Exception exception)
             {
-                // Restore the original working blockchain.
-
                 Chain.Clear();
                 Chain.AddRange(originalChain);
 
@@ -243,6 +426,11 @@ public class BlockChain
         string minerAddress,
         decimal reward = BlockReward)
     {
+        if (transactions is null)
+        {
+            throw new ArgumentNullException(nameof(transactions));
+        }
+
         if (string.IsNullOrWhiteSpace(minerAddress))
         {
             throw new ArgumentException(
@@ -252,24 +440,36 @@ public class BlockChain
         }
 
         if (reward < 0)
+        {
             throw new ArgumentOutOfRangeException(nameof(reward));
+        }
 
         lock (Chain)
         {
             if (Chain.Count == 0)
-                throw new InvalidOperationException("Blockchain is empty.");
+            {
+                throw new InvalidOperationException(
+                    "Blockchain is empty."
+                );
+            }
+
+            if (!IsChainValid())
+            {
+                throw new InvalidOperationException(
+                    "Cannot mine on an invalid blockchain."
+                );
+            }
 
             var acceptedTransactions = transactions.ToList();
 
             var balances = GetBalances();
 
-            var transactionIds = new HashSet<string>(
-                StringComparer.Ordinal
-            );
+            var transactionIds = GetConfirmedTransactionIds();
 
             foreach (var transaction in acceptedTransactions)
             {
                 if (transaction is null ||
+                    string.IsNullOrWhiteSpace(transaction.Id) ||
                     !transactionIds.Add(transaction.Id) ||
                     !transaction.HasValidSignature() ||
                     transaction.IsCoinbase ||
@@ -279,11 +479,24 @@ public class BlockChain
                     string.IsNullOrWhiteSpace(transaction.To))
                 {
                     throw new InvalidOperationException(
-                        $"Transaction {transaction?.Id ?? "unknown"} is invalid."
+                        $"Transaction {transaction?.Id ?? "unknown"} is invalid or already confirmed."
                     );
                 }
 
-                var required = transaction.Amount + transaction.Fee;
+                decimal required;
+
+                try
+                {
+                    required = checked(
+                        transaction.Amount + transaction.Fee
+                    );
+                }
+                catch (OverflowException)
+                {
+                    throw new InvalidOperationException(
+                        $"Transaction {transaction.Id} has an invalid amount."
+                    );
+                }
 
                 balances.TryGetValue(
                     transaction.From,
@@ -304,19 +517,29 @@ public class BlockChain
                     out var recipientBalance
                 );
 
-                balances[transaction.To] =
-                    recipientBalance + transaction.Amount;
+                balances[transaction.To] = checked(
+                    recipientBalance + transaction.Amount
+                );
             }
 
-            var totalFees = acceptedTransactions.Sum(
-                transaction => transaction.Fee
+            decimal totalFees = 0m;
+
+            foreach (var transaction in acceptedTransactions)
+            {
+                totalFees = checked(
+                    totalFees + transaction.Fee
+                );
+            }
+
+            var coinbaseAmount = checked(
+                reward + totalFees
             );
 
             var coinbaseTransaction = new Transaction
             {
                 Id = $"cb-{Chain.Count}-{Guid.NewGuid():N}"[..13],
                 To = minerAddress,
-                Amount = reward + totalFees,
+                Amount = coinbaseAmount,
                 IsCoinbase = true
             };
 
@@ -335,11 +558,45 @@ public class BlockChain
                 Difficulty = Difficulty
             };
 
-            _miningService.MineBlock(block, Difficulty);
+            _miningService.MineBlock(
+                block,
+                Difficulty
+            );
 
             Chain.Add(block);
 
             return block;
+        }
+    }
+
+    // ============================================================
+    // GET CONFIRMED TRANSACTION IDS
+    // ============================================================
+
+    public HashSet<string> GetConfirmedTransactionIds()
+    {
+        lock (Chain)
+        {
+            var result = new HashSet<string>(
+                StringComparer.Ordinal
+            );
+
+            foreach (var block in Chain)
+            {
+                if (block.Transactions is null)
+                    continue;
+
+                foreach (var transaction in block.Transactions)
+                {
+                    if (transaction is not null &&
+                        !string.IsNullOrWhiteSpace(transaction.Id))
+                    {
+                        result.Add(transaction.Id);
+                    }
+                }
+            }
+
+            return result;
         }
     }
 
@@ -404,21 +661,38 @@ public class BlockChain
             }
         }
 
-        decimal totalFees;
-        decimal minedCoins;
+        decimal totalFees = 0m;
+        decimal minedCoins = 0m;
 
         lock (Chain)
         {
-            totalFees = Chain
-                .SelectMany(block => block.Transactions)
-                .Sum(transaction => transaction.Fee);
+            foreach (var block in Chain)
+            {
+                foreach (var transaction in block.Transactions)
+                {
+                    totalFees = checked(
+                        totalFees + transaction.Fee
+                    );
+                }
 
-            minedCoins = Chain
-                .Where(block => block.CoinbaseTransaction is not null)
-                .Sum(block =>
-                    block.CoinbaseTransaction!.Amount -
-                    block.Transactions.Sum(transaction => transaction.Fee)
-                );
+                if (block.CoinbaseTransaction is not null)
+                {
+                    decimal blockFees = 0m;
+
+                    foreach (var transaction in block.Transactions)
+                    {
+                        blockFees = checked(
+                            blockFees + transaction.Fee
+                        );
+                    }
+
+                    minedCoins = checked(
+                        minedCoins +
+                        block.CoinbaseTransaction.Amount -
+                        blockFees
+                    );
+                }
+            }
         }
 
         var totalWalletBalances = balances.Values.Sum();
@@ -441,114 +715,183 @@ public class BlockChain
     {
         lock (Chain)
         {
-            if (Chain.Count == 0)
-                return false;
-
-            var balances = new Dictionary<string, decimal>(
-                StringComparer.OrdinalIgnoreCase
-            );
-
-            for (var i = 0; i < Chain.Count; i++)
+            try
             {
-                var block = Chain[i];
-
-                if (block is null ||
-                    block.Transactions is null ||
-                    block.Index != i ||
-                    block.Hash != _hashingService.ComputeBlockHash(block) ||
-                    block.MerkleRoot != _merkleService.ComputeRoot(block.Transactions) ||
-                    block.Difficulty is < 0 or > 64 ||
-                    !block.Hash.StartsWith(
-                        new string('0', block.Difficulty),
-                        StringComparison.Ordinal
-                    ))
-                {
+                if (Chain.Count == 0)
                     return false;
-                }
 
-                // GENESIS BLOCK
+                var balances = new Dictionary<string, decimal>(
+                    StringComparer.OrdinalIgnoreCase
+                );
 
-                if (i == 0)
+                var transactionIds = new HashSet<string>(
+                    StringComparer.Ordinal
+                );
+
+                var coinbaseIds = new HashSet<string>(
+                    StringComparer.Ordinal
+                );
+
+                for (var i = 0; i < Chain.Count; i++)
                 {
-                    if (block.PreviousHash != "0" ||
-                        block.Transactions.Count != 0 ||
-                        block.CoinbaseTransaction is not null)
+                    var block = Chain[i];
+
+                    if (block is null ||
+                        block.Transactions is null ||
+                        block.Index != i ||
+                        string.IsNullOrWhiteSpace(block.Hash) ||
+                        string.IsNullOrWhiteSpace(block.MerkleRoot) &&
+                        block.Transactions.Count > 0 ||
+                        block.Hash != _hashingService.ComputeBlockHash(block) ||
+                        block.MerkleRoot != _merkleService.ComputeRoot(block.Transactions) ||
+                        block.Difficulty is < 0 or > 64 ||
+                        !block.Hash.StartsWith(
+                            new string('0', block.Difficulty),
+                            StringComparison.Ordinal
+                        ))
                     {
                         return false;
                     }
 
-                    continue;
-                }
+                    // GENESIS VALIDATION
 
-                // PREVIOUS BLOCK
+                    if (i == 0)
+                    {
+                        if (block.TimeStamp != GenesisTimestamp ||
+                            block.PreviousHash != "0" ||
+                            block.Transactions.Count != 0 ||
+                            block.CoinbaseTransaction is not null)
+                        {
+                            return false;
+                        }
 
-                if (block.PreviousHash != Chain[i - 1].Hash ||
-                    block.CoinbaseTransaction is null)
-                {
-                    return false;
-                }
+                        var expectedGenesis = CreateGenesisBlock(
+                            block.Difficulty
+                        );
 
-                // COINBASE VALIDATION
+                        if (block.Nonce != expectedGenesis.Nonce ||
+                            block.Hash != expectedGenesis.Hash ||
+                            block.MerkleRoot != expectedGenesis.MerkleRoot)
+                        {
+                            return false;
+                        }
 
-                var coinbase = block.CoinbaseTransaction;
+                        continue;
+                    }
 
-                var fees = block.Transactions.Sum(
-                    transaction => transaction.Fee
-                );
+                    // PREVIOUS BLOCK
 
-                var expectedCoinbase = BlockReward + fees;
-
-                if (!coinbase.IsCoinbase ||
-                    coinbase.Amount != expectedCoinbase ||
-                    string.IsNullOrWhiteSpace(coinbase.To))
-                {
-                    return false;
-                }
-
-                // TRANSACTION VALIDATION
-
-                foreach (var transaction in block.Transactions)
-                {
-                    if (transaction is null ||
-                        !transaction.HasValidSignature() ||
-                        transaction.IsCoinbase ||
-                        transaction.Amount <= 0 ||
-                        transaction.Fee < 0 ||
-                        string.IsNullOrWhiteSpace(transaction.From) ||
-                        string.IsNullOrWhiteSpace(transaction.To))
+                    if (block.PreviousHash != Chain[i - 1].Hash ||
+                        block.CoinbaseTransaction is null)
                     {
                         return false;
                     }
 
-                    balances.TryGetValue(
-                        transaction.From,
-                        out var available
-                    );
+                    // COINBASE VALIDATION
 
-                    if (available < transaction.Amount + transaction.Fee)
+                    var coinbase = block.CoinbaseTransaction;
+
+                    if (!coinbase.IsCoinbase ||
+                        string.IsNullOrWhiteSpace(coinbase.Id) ||
+                        string.IsNullOrWhiteSpace(coinbase.To) ||
+                        coinbase.Amount < 0 ||
+                        coinbase.Fee != 0 ||
+                        !string.IsNullOrWhiteSpace(coinbase.From) ||
+                        !string.IsNullOrWhiteSpace(coinbase.PublicKey) ||
+                        !string.IsNullOrWhiteSpace(coinbase.Signature) ||
+                        !coinbaseIds.Add(coinbase.Id) ||
+                        transactionIds.Contains(coinbase.Id))
+                    {
+                        return false;
+                    }
+
+                    decimal fees = 0m;
+
+                    // TRANSACTION VALIDATION
+
+                    foreach (var transaction in block.Transactions)
+                    {
+                        if (transaction is null ||
+                            string.IsNullOrWhiteSpace(transaction.Id) ||
+                            !transactionIds.Add(transaction.Id) ||
+                            coinbaseIds.Contains(transaction.Id) ||
+                            !transaction.HasValidSignature() ||
+                            transaction.IsCoinbase ||
+                            transaction.Amount <= 0 ||
+                            transaction.Fee < 0 ||
+                            string.IsNullOrWhiteSpace(transaction.From) ||
+                            string.IsNullOrWhiteSpace(transaction.To))
+                        {
+                            return false;
+                        }
+
+                        decimal required;
+
+                        try
+                        {
+                            required = checked(
+                                transaction.Amount + transaction.Fee
+                            );
+
+                            fees = checked(
+                                fees + transaction.Fee
+                            );
+                        }
+                        catch (OverflowException)
+                        {
+                            return false;
+                        }
+
+                        balances.TryGetValue(
+                            transaction.From,
+                            out var available
+                        );
+
+                        if (available < required)
+                            return false;
+
+                        AddBalance(
+                            balances,
+                            transaction.From,
+                            -required
+                        );
+
+                        AddBalance(
+                            balances,
+                            transaction.To,
+                            transaction.Amount
+                        );
+                    }
+
+                    decimal expectedCoinbase;
+
+                    try
+                    {
+                        expectedCoinbase = checked(
+                            BlockReward + fees
+                        );
+                    }
+                    catch (OverflowException)
+                    {
+                        return false;
+                    }
+
+                    if (coinbase.Amount != expectedCoinbase)
                         return false;
 
                     AddBalance(
                         balances,
-                        transaction.From,
-                        -(transaction.Amount + transaction.Fee)
-                    );
-
-                    AddBalance(
-                        balances,
-                        transaction.To,
-                        transaction.Amount
+                        coinbase.To,
+                        coinbase.Amount
                     );
                 }
 
-                AddBalance(
-                    balances,
-                    coinbase.To,
-                    coinbase.Amount
-                );
+                return true;
             }
-
-            return true;
+            catch
+            {
+                return false;
+            }
         }
     }
 
@@ -573,6 +916,7 @@ public class BlockChain
             }
 
             if (block.Index < Chain.Count &&
+                block.Index >= 0 &&
                 Chain[block.Index].Hash == block.Hash)
             {
                 reason = "Block is already in the chain.";
@@ -582,7 +926,9 @@ public class BlockChain
             if (block.Index != Chain.Count ||
                 block.PreviousHash != Chain[^1].Hash)
             {
-                reason = "Block index or previous hash does not match the local chain.";
+                reason =
+                    "Block index or previous hash does not match the local chain.";
+
                 return false;
             }
 
@@ -596,7 +942,8 @@ public class BlockChain
 
             Chain.RemoveAt(Chain.Count - 1);
 
-            reason = "Block failed hash, proof-of-work, transaction, or balance validation.";
+            reason =
+                "Block failed hash, proof-of-work, transaction, or balance validation.";
 
             return false;
         }
@@ -608,14 +955,17 @@ public class BlockChain
 
     public void IncreaseDifficulty()
     {
-        if (Difficulty >= 6)
+        lock (Chain)
         {
-            throw new InvalidOperationException(
-                "Difficulty is already at the demo limit (6)."
-            );
-        }
+            if (Difficulty >= 6)
+            {
+                throw new InvalidOperationException(
+                    "Difficulty is already at the demo limit (6)."
+                );
+            }
 
-        Difficulty++;
+            Difficulty++;
+        }
     }
 
     // ============================================================
@@ -624,6 +974,9 @@ public class BlockChain
 
     public bool VerifyTransactionInChain(string txId)
     {
+        if (string.IsNullOrWhiteSpace(txId))
+            return false;
+
         lock (Chain)
         {
             foreach (var block in Chain)
@@ -657,6 +1010,9 @@ public class BlockChain
 
     public List<MerkleProofStep>? GetTransactionProof(string txId)
     {
+        if (string.IsNullOrWhiteSpace(txId))
+            return null;
+
         lock (Chain)
         {
             foreach (var block in Chain)
@@ -687,7 +1043,7 @@ public class BlockChain
         string address,
         decimal amount)
     {
-        if (string.IsNullOrEmpty(address))
+        if (string.IsNullOrWhiteSpace(address))
             return;
 
         balances.TryGetValue(
@@ -695,6 +1051,8 @@ public class BlockChain
             out var current
         );
 
-        balances[address] = current + amount;
+        balances[address] = checked(
+            current + amount
+        );
     }
 }
