@@ -27,8 +27,9 @@ if (!int.TryParse(
     throw new ArgumentException("Invalid local port.");
 }
 
-// The listener accepts connections on all local network interfaces.
-// Other nodes connect using this advertised address.
+// ============================================================
+// ADVERTISED ADDRESS
+// ============================================================
 
 Console.WriteLine();
 Console.WriteLine("ADVERTISED ADDRESS");
@@ -183,10 +184,12 @@ if (restoredState is not null)
 }
 
 // ============================================================
-// P2P INITIALIZATION
+// SERVICES
 // ============================================================
 
 var stateLock = new object();
+
+var merkleService = new MerkleService();
 
 using var p2pService = new P2PService(
     blockChain,
@@ -288,25 +291,11 @@ while (!exitRequested)
     Console.WriteLine("           BLOCKCHAIN MENU");
     Console.WriteLine("========================================");
 
-    Console.WriteLine(
-        $"Node port: {localPort}"
-    );
-
-    Console.WriteLine(
-        $"Advertised address: {advertisedHost}"
-    );
-
-    Console.WriteLine(
-        $"Blocks: {blockChain.Chain.Count}"
-    );
-
-    Console.WriteLine(
-        $"Difficulty: {blockChain.Difficulty}"
-    );
-
-    Console.WriteLine(
-        $"Wallets: {walletManager.Count}"
-    );
+    Console.WriteLine($"Node port: {localPort}");
+    Console.WriteLine($"Advertised address: {advertisedHost}");
+    Console.WriteLine($"Blocks: {blockChain.Chain.Count}");
+    Console.WriteLine($"Difficulty: {blockChain.Difficulty}");
+    Console.WriteLine($"Wallets: {walletManager.Count}");
 
     Console.WriteLine(
         $"Active wallet: {walletManager.ActiveWallet?.Name ?? "None"}"
@@ -386,21 +375,14 @@ while (!exitRequested)
                         $"Transactions: {minedBlock.Transactions.Count}"
                     );
 
-                    Console.WriteLine(
-                        $"Miner: {miner.Name}"
-                    );
+                    Console.WriteLine($"Miner: {miner.Name}");
 
                     Console.WriteLine(
                         $"Reward: {minedBlock.CoinbaseTransaction?.Amount:F2}"
                     );
 
-                    Console.WriteLine(
-                        $"Nonce: {minedBlock.Nonce}"
-                    );
-
-                    Console.WriteLine(
-                        $"Hash: {minedBlock.Hash}"
-                    );
+                    Console.WriteLine($"Nonce: {minedBlock.Nonce}");
+                    Console.WriteLine($"Hash: {minedBlock.Hash}");
 
                     Console.WriteLine(
                         $"Mining duration: {minedBlock.MiningDuration.TotalSeconds:F4}s"
@@ -413,8 +395,6 @@ while (!exitRequested)
                     Console.WriteLine(
                         $"Mining failed: {exception.Message}"
                     );
-
-                    // Return transactions to the Mempool.
 
                     foreach (var transaction in transactions)
                     {
@@ -473,13 +453,8 @@ while (!exitRequested)
                 break;
             }
 
-            Console.WriteLine(
-                $"Active sender: {sender.Name}"
-            );
-
-            Console.WriteLine(
-                $"Address: {sender.Address}"
-            );
+            Console.WriteLine($"Active sender: {sender.Name}");
+            Console.WriteLine($"Address: {sender.Address}");
 
             Console.Write("Recipient address: ");
 
@@ -634,9 +609,7 @@ while (!exitRequested)
                 Console.WriteLine("----------------------------------------");
 
                 if (transactionPool.Transactions.Count == 0)
-                {
                     Console.WriteLine("Mempool is empty.");
-                }
 
                 foreach (var transaction in transactionPool.Transactions)
                 {
@@ -871,13 +844,9 @@ while (!exitRequested)
         case "10":
         {
             if (p2pStarted)
-            {
                 await p2pService.CheckPeersAsync();
-            }
             else
-            {
                 Console.WriteLine("[P2P] Listener is not running.");
-            }
 
             break;
         }
@@ -1004,118 +973,487 @@ while (!exitRequested)
                 break;
             }
 
+            Transaction? localTransaction = null;
+            Block? containingBlock = null;
+
+            // ------------------------------------------------
+            // SEARCH LOCAL BLOCKCHAIN AND MEMPOOL
+            // ------------------------------------------------
+
             lock (stateLock)
             {
-                Transaction? foundTransaction = null;
-                Block? containingBlock = null;
-
-                // Search confirmed transactions.
-
-                foreach (var block in blockChain.Chain)
+                lock (blockChain.Chain)
                 {
-                    foundTransaction = block.Transactions.FirstOrDefault(
-                        transaction => transaction.Id == transactionId
-                    );
-
-                    if (foundTransaction is not null)
+                    foreach (var block in blockChain.Chain)
                     {
-                        containingBlock = block;
-                        break;
+                        localTransaction = block.Transactions
+                            .FirstOrDefault(transaction =>
+                                string.Equals(
+                                    transaction.Id,
+                                    transactionId,
+                                    StringComparison.Ordinal));
+
+                        if (localTransaction is not null)
+                        {
+                            containingBlock = block;
+                            break;
+                        }
                     }
                 }
 
-                if (foundTransaction is not null &&
+                if (localTransaction is not null &&
                     containingBlock is not null)
                 {
                     var confirmations =
                         blockChain.Chain.Count - containingBlock.Index;
 
                     Console.WriteLine("----------------------------------------");
-                    Console.WriteLine("TRANSACTION FOUND");
+                    Console.WriteLine("LOCAL TRANSACTION FOUND");
                     Console.WriteLine("----------------------------------------");
 
-                    Console.WriteLine($"ID: {foundTransaction.Id}");
-                    Console.WriteLine($"From: {foundTransaction.From}");
-                    Console.WriteLine($"To: {foundTransaction.To}");
-                    Console.WriteLine($"Amount: {foundTransaction.Amount:F2}");
-                    Console.WriteLine($"Fee: {foundTransaction.Fee:F2}");
-                    Console.WriteLine($"Timestamp: {foundTransaction.TimeStamp:O}");
+                    Console.WriteLine($"ID: {localTransaction.Id}");
+                    Console.WriteLine($"From: {localTransaction.From}");
+                    Console.WriteLine($"To: {localTransaction.To}");
+                    Console.WriteLine($"Amount: {localTransaction.Amount:F2}");
+                    Console.WriteLine($"Fee: {localTransaction.Fee:F2}");
+                    Console.WriteLine($"Timestamp: {localTransaction.TimeStamp:O}");
 
                     Console.WriteLine("Status: CONFIRMED");
                     Console.WriteLine($"Block: {containingBlock.Index}");
                     Console.WriteLine($"Confirmations: {confirmations}");
 
                     Console.WriteLine(
+                        $"Block Hash: {containingBlock.Hash}"
+                    );
+
+                    Console.WriteLine(
                         $"Merkle Root: {containingBlock.MerkleRoot}"
                     );
 
-                    Console.WriteLine("----------------------------------------");
-                    Console.WriteLine("MERKLE PROOF");
+                    // ----------------------------------------
+                    // LOCAL MERKLE PROOF
+                    // ----------------------------------------
+
+                    Console.WriteLine();
+                    Console.WriteLine("LOCAL MERKLE PROOF");
                     Console.WriteLine("----------------------------------------");
 
-                    var proof = blockChain.GetTransactionProof(
-                        foundTransaction.Id
+                    var localProof = blockChain.GetTransactionProof(
+                        localTransaction.Id
                     );
 
-                    if (proof is null)
+                    if (localProof is null)
                     {
                         Console.WriteLine("Merkle proof unavailable.");
                     }
                     else
                     {
-                        for (var i = 0; i < proof.Count; i++)
+                        for (int i = 0; i < localProof.Count; i++)
                         {
-                            var step = proof[i];
+                            var step = localProof[i];
 
                             Console.WriteLine($"Step {i + 1}");
-                            Console.WriteLine($"Sibling: {step.SiblingHash}");
+                            Console.WriteLine($"Sibling hash: {step.SiblingHash}");
 
                             Console.WriteLine(
                                 $"Sibling is left: {step.SiblingIsLeft}"
                             );
                         }
 
+                        bool localProofValid = merkleService.VerifyProof(
+                            localTransaction,
+                            localProof,
+                            containingBlock.MerkleRoot
+                        );
+
                         Console.WriteLine();
 
                         Console.WriteLine(
-                            blockChain.VerifyTransactionInChain(
-                                foundTransaction.Id
-                            )
-                                ? "[OK] Merkle proof is valid."
-                                : "[ERROR] Merkle proof is INVALID."
+                            localProofValid
+                                ? "[OK] Local Merkle Proof is valid."
+                                : "[ERROR] Local Merkle Proof is invalid."
                         );
                     }
                 }
                 else
                 {
-                    // Search Mempool.
+                    // Search local Mempool.
 
-                    foundTransaction = transactionPool.Transactions
-                        .FirstOrDefault(
-                            transaction => transaction.Id == transactionId
-                        );
+                    localTransaction = transactionPool.Transactions
+                        .FirstOrDefault(transaction =>
+                            string.Equals(
+                                transaction.Id,
+                                transactionId,
+                                StringComparison.Ordinal));
 
-                    if (foundTransaction is not null)
+                    if (localTransaction is not null)
                     {
                         Console.WriteLine("----------------------------------------");
-                        Console.WriteLine("TRANSACTION FOUND IN MEMPOOL");
+                        Console.WriteLine("TRANSACTION FOUND IN LOCAL MEMPOOL");
                         Console.WriteLine("----------------------------------------");
 
-                        Console.WriteLine($"ID: {foundTransaction.Id}");
-                        Console.WriteLine($"From: {foundTransaction.From}");
-                        Console.WriteLine($"To: {foundTransaction.To}");
-                        Console.WriteLine($"Amount: {foundTransaction.Amount:F2}");
-                        Console.WriteLine($"Fee: {foundTransaction.Fee:F2}");
+                        Console.WriteLine($"ID: {localTransaction.Id}");
+                        Console.WriteLine($"From: {localTransaction.From}");
+                        Console.WriteLine($"To: {localTransaction.To}");
+                        Console.WriteLine($"Amount: {localTransaction.Amount:F2}");
+                        Console.WriteLine($"Fee: {localTransaction.Fee:F2}");
+                        Console.WriteLine($"Timestamp: {localTransaction.TimeStamp:O}");
+
                         Console.WriteLine("Status: PENDING");
                         Console.WriteLine("Block: Not assigned yet.");
+                        Console.WriteLine("Confirmations: 0");
                         Console.WriteLine("Merkle Proof: Not available.");
                     }
                     else
                     {
-                        Console.WriteLine("Transaction not found.");
+                        Console.WriteLine(
+                            "[INFO] Transaction not found locally."
+                        );
                     }
                 }
             }
+
+            // ------------------------------------------------
+            // REMOTE MERKLE PROOF REQUEST
+            // ------------------------------------------------
+
+            Console.WriteLine();
+
+            Console.Write(
+                "Request transaction from other nodes? (y/N): "
+            );
+
+            var remoteChoice = Console.ReadLine()?.Trim();
+
+            if (!string.Equals(
+                    remoteChoice,
+                    "y",
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                break;
+            }
+
+            if (!p2pStarted)
+            {
+                Console.WriteLine(
+                    "[P2P] Network listener is not running."
+                );
+
+                break;
+            }
+
+            Console.WriteLine();
+            Console.WriteLine(
+                "[P2P] Requesting Merkle Proof from known peers..."
+            );
+
+            var remoteResult =
+                await p2pService.RequestMerkleProofFromPeersAsync(
+                    transactionId
+                );
+
+            if (remoteResult is null)
+            {
+                Console.WriteLine(
+                    "[P2P] No peer returned a Merkle Proof response."
+                );
+
+                break;
+            }
+
+            var remotePeer = remoteResult.Peer;
+            var remoteResponse = remoteResult.Response;
+
+            Console.WriteLine();
+            Console.WriteLine("========================================");
+            Console.WriteLine("         REMOTE EXPLORER RESULT");
+            Console.WriteLine("========================================");
+
+            Console.WriteLine(
+                $"Source peer: {remotePeer.Ip}:{remotePeer.Port}"
+            );
+
+            Console.WriteLine(
+                $"Status: {remoteResponse.Status}"
+            );
+
+            // ------------------------------------------------
+            // REMOTE PENDING TRANSACTION
+            // ------------------------------------------------
+
+            if (remoteResponse.Status.Equals(
+                    "PENDING",
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                var pending = remoteResponse.Transaction;
+
+                if (pending is not null)
+                {
+                    Console.WriteLine($"ID: {pending.Id}");
+                    Console.WriteLine($"From: {pending.From}");
+                    Console.WriteLine($"To: {pending.To}");
+                    Console.WriteLine($"Amount: {pending.Amount:F2}");
+                    Console.WriteLine($"Fee: {pending.Fee:F2}");
+                    Console.WriteLine($"Timestamp: {pending.TimeStamp:O}");
+                }
+
+                Console.WriteLine();
+                Console.WriteLine(
+                    "[INFO] Transaction is in the remote Mempool."
+                );
+
+                Console.WriteLine(
+                    "[INFO] Merkle Proof does not exist until the transaction is included in a block."
+                );
+
+                break;
+            }
+
+            // ------------------------------------------------
+            // REMOTE TRANSACTION NOT FOUND
+            // ------------------------------------------------
+
+            if (remoteResponse.Status.Equals(
+                    "NOT_FOUND",
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                Console.WriteLine(
+                    "[INFO] Transaction was not found on the responding peer."
+                );
+
+                break;
+            }
+
+            if (remoteResponse.Status.Equals(
+                    "INVALID_CHAIN",
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                Console.WriteLine(
+                    "[ERROR] Remote peer has an invalid blockchain."
+                );
+
+                break;
+            }
+
+            // ------------------------------------------------
+            // REMOTE CONFIRMED TRANSACTION
+            // ------------------------------------------------
+
+            if (!remoteResponse.Status.Equals(
+                    "CONFIRMED",
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                Console.WriteLine(
+                    "[ERROR] Unknown response status."
+                );
+
+                break;
+            }
+
+            var remoteTransaction = remoteResponse.Transaction;
+
+            if (remoteTransaction is null)
+            {
+                Console.WriteLine(
+                    "[ERROR] Remote response does not contain a transaction."
+                );
+
+                break;
+            }
+
+            Console.WriteLine();
+            Console.WriteLine("REMOTE TRANSACTION");
+            Console.WriteLine("----------------------------------------");
+
+            Console.WriteLine($"ID: {remoteTransaction.Id}");
+            Console.WriteLine($"From: {remoteTransaction.From}");
+            Console.WriteLine($"To: {remoteTransaction.To}");
+            Console.WriteLine($"Amount: {remoteTransaction.Amount:F2}");
+            Console.WriteLine($"Fee: {remoteTransaction.Fee:F2}");
+            Console.WriteLine($"Timestamp: {remoteTransaction.TimeStamp:O}");
+
+            Console.WriteLine(
+                $"Block index: {remoteResponse.BlockIndex}"
+            );
+
+            Console.WriteLine(
+                $"Block hash: {remoteResponse.BlockHash}"
+            );
+
+            Console.WriteLine(
+                $"Remote Merkle Root: {remoteResponse.MerkleRoot}"
+            );
+
+            Console.WriteLine(
+                $"Remote confirmations: {remoteResponse.Confirmations}"
+            );
+
+            // ------------------------------------------------
+            // DISPLAY REMOTE PROOF
+            // ------------------------------------------------
+
+            Console.WriteLine();
+            Console.WriteLine("REMOTE MERKLE PROOF");
+            Console.WriteLine("----------------------------------------");
+
+            var remoteProof = remoteResponse.Proof;
+
+            if (remoteProof is null || remoteProof.Count == 0)
+            {
+                Console.WriteLine(
+                    "Proof contains no sibling hashes."
+                );
+            }
+            else
+            {
+                for (int i = 0; i < remoteProof.Count; i++)
+                {
+                    var step = remoteProof[i];
+
+                    Console.WriteLine($"Step {i + 1}");
+                    Console.WriteLine($"Sibling hash: {step.SiblingHash}");
+
+                    Console.WriteLine(
+                        $"Sibling is left: {step.SiblingIsLeft}"
+                    );
+                }
+            }
+
+            // ------------------------------------------------
+            // INDEPENDENT LOCAL VERIFICATION
+            // ------------------------------------------------
+
+            Console.WriteLine();
+            Console.WriteLine("INDEPENDENT LOCAL VERIFICATION");
+            Console.WriteLine("----------------------------------------");
+
+            bool verified = false;
+            string verificationReason = string.Empty;
+            int localConfirmations = 0;
+
+            lock (stateLock)
+            {
+                lock (blockChain.Chain)
+                {
+                    // The proof must be checked against a valid local chain.
+
+                    if (!blockChain.IsChainValid())
+                    {
+                        verificationReason =
+                            "Local blockchain is invalid.";
+                    }
+                    else if (!string.Equals(
+                                 remoteTransaction.Id,
+                                 transactionId,
+                                 StringComparison.Ordinal))
+                    {
+                        verificationReason =
+                            "Returned transaction ID does not match the requested ID.";
+                    }
+                    else if (remoteTransaction.IsCoinbase ||
+                             !remoteTransaction.HasValidSignature())
+                    {
+                        verificationReason =
+                            "Returned transaction has an invalid signature or is a coinbase transaction.";
+                    }
+                    else if (remoteResponse.BlockIndex is not int blockIndex ||
+                             blockIndex < 0 ||
+                             blockIndex >= blockChain.Chain.Count)
+                    {
+                        verificationReason =
+                            "Corresponding block is missing from the local blockchain.";
+                    }
+                    else
+                    {
+                        var localBlock = blockChain.Chain[blockIndex];
+
+                        localConfirmations =
+                            blockChain.Chain.Count - localBlock.Index;
+
+                        // Verify the block hash.
+
+                        if (!string.Equals(
+                                localBlock.Hash,
+                                remoteResponse.BlockHash,
+                                StringComparison.OrdinalIgnoreCase))
+                        {
+                            verificationReason =
+                                "The remote block is different from the local block.";
+                        }
+                        // Verify that the remote Merkle Root
+                        // is exactly the one stored in the local block.
+
+                        else if (!string.Equals(
+                                     localBlock.MerkleRoot,
+                                     remoteResponse.MerkleRoot,
+                                     StringComparison.OrdinalIgnoreCase))
+                        {
+                            verificationReason =
+                                "Remote Merkle Root does not match the local block.";
+                        }
+                        else
+                        {
+                            // The transaction and proof are checked using
+                            // the locally stored Merkle Root.
+                            //
+                            // No transaction list is received from the peer.
+
+                            verified = merkleService.VerifyProof(
+                                remoteTransaction,
+                                remoteProof ?? new List<MerkleProofStep>(),
+                                localBlock.MerkleRoot
+                            );
+
+                            if (!verified)
+                            {
+                                verificationReason =
+                                    "Merkle Proof verification failed.";
+                            }
+                        }
+                    }
+                }
+            }
+
+            Console.WriteLine();
+
+            if (verified)
+            {
+                Console.WriteLine(
+                    "[OK] REMOTE MERKLE PROOF IS VALID."
+                );
+
+                Console.WriteLine(
+                    "[OK] Transaction belongs to the local block."
+                );
+
+                Console.WriteLine(
+                    $"Local confirmations: {localConfirmations}"
+                );
+            }
+            else
+            {
+                Console.WriteLine(
+                    "[UNVERIFIED] Merkle Proof was NOT confirmed locally."
+                );
+
+                Console.WriteLine(
+                    $"Reason: {verificationReason}"
+                );
+
+                if (verificationReason.Contains(
+                        "missing",
+                        StringComparison.OrdinalIgnoreCase) ||
+                    verificationReason.Contains(
+                        "different from the local block",
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    Console.WriteLine(
+                        "[INFO] Synchronize the blockchain using option 10 and try again."
+                    );
+                }
+            }
+
+            Console.WriteLine("========================================");
 
             break;
         }
@@ -1156,8 +1494,6 @@ while (!exitRequested)
             break;
         }
     }
-
-    // Always save after menu operations.
 
     SaveNodeState();
 

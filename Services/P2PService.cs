@@ -7,6 +7,38 @@ using System.Text.Json;
 
 namespace BlockChainP33;
 
+// ============================================================
+// NETWORK MERKLE PROOF RESPONSE
+// ============================================================
+
+public sealed class MerkleProofNetworkResponse
+{
+    public string Status { get; set; } = "NOT_FOUND";
+
+    public Transaction? Transaction { get; set; }
+
+    public int? BlockIndex { get; set; }
+
+    public string? BlockHash { get; set; }
+
+    public string? MerkleRoot { get; set; }
+
+    public int? Confirmations { get; set; }
+
+    public List<MerkleProofStep> Proof { get; set; } = new();
+
+    public string? Message { get; set; }
+}
+
+public sealed record RemoteMerkleProofLookupResult(
+    PeerNode Peer,
+    MerkleProofNetworkResponse Response
+);
+
+// ============================================================
+// P2P SERVICE
+// ============================================================
+
 public sealed class P2PService : IDisposable
 {
     private static readonly TimeSpan PeerTimeout =
@@ -93,8 +125,7 @@ public sealed class P2PService : IDisposable
             _localPort
         );
 
-        // Existing chain and Mempool entries should not be relayed
-        // again as newly received network messages.
+        // Remember existing blockchain items.
 
         lock (_blockChain.Chain)
         {
@@ -106,6 +137,8 @@ public sealed class P2PService : IDisposable
                     RememberSeenTransaction(transaction.Id);
             }
         }
+
+        // Remember existing Mempool items.
 
         foreach (var transaction in _transactionPool.Transactions)
             RememberSeenTransaction(transaction.Id);
@@ -158,8 +191,6 @@ public sealed class P2PService : IDisposable
 
         return true;
     }
-
-    // Compatibility with the previous P2PService API.
 
     public void AddPeer(string ip, string port)
     {
@@ -291,10 +322,7 @@ public sealed class P2PService : IDisposable
         if (string.IsNullOrWhiteSpace(host))
             return false;
 
-        if (host.Length > 253)
-            return false;
-
-        if (host.Any(char.IsWhiteSpace))
+        if (host.Length > 253 || host.Any(char.IsWhiteSpace))
             return false;
 
         if (IPAddress.TryParse(host, out var address))
@@ -399,10 +427,17 @@ public sealed class P2PService : IDisposable
                         $"[P2P] Listener error: {exception.Message}"
                     );
 
-                    await Task.Delay(
-                        250,
-                        _cancellation.Token
-                    ).ContinueWith(_ => { });
+                    try
+                    {
+                        await Task.Delay(
+                            250,
+                            _cancellation.Token
+                        );
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        break;
+                    }
                 }
             }
         }
@@ -450,8 +485,7 @@ public sealed class P2PService : IDisposable
                     _cancellation.Token
                 );
 
-                // Send the acknowledgement first.
-                // Relay only after the sender has received its response.
+                // Send ACK before relaying the item.
 
                 if (result.RelayType is not null &&
                     result.RelayData is not null)
@@ -464,15 +498,15 @@ public sealed class P2PService : IDisposable
             }
             catch (OperationCanceledException)
             {
-                // Normal shutdown or connection timeout.
+                // Normal shutdown or timeout.
             }
             catch (IOException)
             {
-                // The remote peer disconnected.
+                // Remote peer disconnected.
             }
             catch (SocketException)
             {
-                // The remote peer disconnected.
+                // Remote peer disconnected.
             }
             catch (JsonException exception)
             {
@@ -516,12 +550,6 @@ public sealed class P2PService : IDisposable
 
                 case "PONG":
                 case "ACK":
-                {
-                    return new ProcessResult(
-                        CreateMessage("ACK", true)
-                    );
-                }
-
                 case "NACK":
                 {
                     return new ProcessResult(
@@ -531,10 +559,8 @@ public sealed class P2PService : IDisposable
 
                 case "GET_CHAIN":
                 {
-                    var payload = CreateChainPayload();
-
                     return new ProcessResult(
-                        CreateMessage("CHAIN", payload)
+                        CreateMessage("CHAIN", CreateChainPayload())
                     );
                 }
 
@@ -615,25 +641,54 @@ public sealed class P2PService : IDisposable
                         message.Data
                     );
 
-                    if (announcement is null ||
-                        !TryAddPeer(
-                            announcement.Ip,
-                            announcement.Port))
+                    if (announcement is not null)
                     {
-                        // A duplicate or this node itself is not an error.
-                        // The message was understood, so acknowledge it.
-                        return new ProcessResult(
-                            CreateMessage("ACK", true)
+                        bool added = TryAddPeer(
+                            announcement.Ip,
+                            announcement.Port
                         );
-                    }
 
-                    Console.WriteLine(
-                        $"[P2P] Discovered peer: " +
-                        $"{announcement.Ip}:{announcement.Port}"
-                    );
+                        if (added)
+                        {
+                            Console.WriteLine(
+                                $"[P2P] Discovered peer: " +
+                                $"{announcement.Ip}:{announcement.Port}"
+                            );
+                        }
+                    }
 
                     return new ProcessResult(
                         CreateMessage("ACK", true)
+                    );
+                }
+
+                case "GET_MERKLE_PROOF":
+                {
+                    var transactionId = Deserialize<string>(
+                        message.Data
+                    );
+
+                    if (string.IsNullOrWhiteSpace(transactionId))
+                    {
+                        return new ProcessResult(
+                            CreateMessage(
+                                "MERKLE_PROOF",
+                                new MerkleProofNetworkResponse
+                                {
+                                    Status = "NOT_FOUND",
+                                    Message = "Transaction ID is missing."
+                                }
+                            )
+                        );
+                    }
+
+                    var proofResponse = FindMerkleProof(transactionId);
+
+                    return new ProcessResult(
+                        CreateMessage(
+                            "MERKLE_PROOF",
+                            proofResponse
+                        )
                     );
                 }
 
@@ -664,6 +719,180 @@ public sealed class P2PService : IDisposable
                 CreateMessage("NACK", exception.Message)
             );
         }
+    }
+
+    // ============================================================
+    // MERKLE PROOF REQUEST HANDLER
+    // ============================================================
+
+    private MerkleProofNetworkResponse FindMerkleProof(
+        string transactionId)
+    {
+        lock (_blockChain.Chain)
+        {
+            // Never serve a proof from an invalid local blockchain.
+
+            if (!_blockChain.IsChainValid())
+            {
+                return new MerkleProofNetworkResponse
+                {
+                    Status = "INVALID_CHAIN",
+                    Message = "This node's blockchain is invalid."
+                };
+            }
+
+            for (int i = 0; i < _blockChain.Chain.Count; i++)
+            {
+                var block = _blockChain.Chain[i];
+
+                var transaction = block.Transactions.FirstOrDefault(
+                    item => string.Equals(
+                        item.Id,
+                        transactionId,
+                        StringComparison.Ordinal)
+                );
+
+                if (transaction is null)
+                    continue;
+
+                var proof = _blockChain.GetTransactionProof(
+                    transactionId
+                );
+
+                return new MerkleProofNetworkResponse
+                {
+                    Status = "CONFIRMED",
+
+                    Transaction = transaction,
+
+                    BlockIndex = block.Index,
+
+                    BlockHash = block.Hash,
+
+                    MerkleRoot = block.MerkleRoot,
+
+                    Confirmations =
+                        _blockChain.Chain.Count - block.Index,
+
+                    Proof = proof?.ToList() ?? new List<MerkleProofStep>(),
+
+                    Message = "Transaction found in blockchain."
+                };
+            }
+        }
+
+        // Only check Mempool if the transaction was not confirmed.
+
+        var pendingTransaction = _transactionPool.Transactions
+            .FirstOrDefault(item =>
+                string.Equals(
+                    item.Id,
+                    transactionId,
+                    StringComparison.Ordinal));
+
+        if (pendingTransaction is not null)
+        {
+            return new MerkleProofNetworkResponse
+            {
+                Status = "PENDING",
+                Transaction = pendingTransaction,
+                Message = "Transaction is in Mempool. Merkle Proof is not available."
+            };
+        }
+
+        return new MerkleProofNetworkResponse
+        {
+            Status = "NOT_FOUND",
+            Message = "Transaction was not found in blockchain or Mempool."
+        };
+    }
+
+    // ============================================================
+    // REQUEST MERKLE PROOF FROM REMOTE PEERS
+    // ============================================================
+
+    public async Task<RemoteMerkleProofLookupResult?>
+        RequestMerkleProofFromPeersAsync(string transactionId)
+    {
+        if (string.IsNullOrWhiteSpace(transactionId))
+            return null;
+
+        var peers = GetPeerSnapshot();
+
+        RemoteMerkleProofLookupResult? pendingResult = null;
+        RemoteMerkleProofLookupResult? notFoundResult = null;
+
+        foreach (var peer in peers)
+        {
+            try
+            {
+                var response = await SendRequestAsync(
+                    peer,
+                    "GET_MERKLE_PROOF",
+                    transactionId
+                );
+
+                if (!response.Type.Equals(
+                        "MERKLE_PROOF",
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var proofResponse =
+                    Deserialize<MerkleProofNetworkResponse>(
+                        response.Data
+                    );
+
+                if (proofResponse is null)
+                    continue;
+
+                var result = new RemoteMerkleProofLookupResult(
+                    peer,
+                    proofResponse
+                );
+
+                UpdatePeerStatus(peer, true);
+
+                if (proofResponse.Status.Equals(
+                        "CONFIRMED",
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    return result;
+                }
+
+                if (proofResponse.Status.Equals(
+                        "PENDING",
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    pendingResult ??= result;
+                    continue;
+                }
+
+                if (proofResponse.Status.Equals(
+                        "NOT_FOUND",
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    notFoundResult ??= result;
+                }
+            }
+            catch (Exception exception) when (
+                exception is IOException ||
+                exception is SocketException ||
+                exception is OperationCanceledException ||
+                exception is JsonException ||
+                exception is InvalidOperationException)
+            {
+                UpdatePeerStatus(peer, false);
+
+                Console.WriteLine(
+                    $"[P2P] Merkle request to " +
+                    $"{peer.Ip}:{peer.Port} failed: {exception.Message}"
+                );
+            }
+        }
+
+        return pendingResult ?? notFoundResult;
     }
 
     // ============================================================
@@ -887,9 +1116,11 @@ public sealed class P2PService : IDisposable
             if (sameChain)
                 return true;
 
-            // A shorter chain cannot replace the current chain.
             if (payload.Blocks.Count < currentChain.Count)
-                return true;
+            {
+                // A shorter chain may still have greater work if its
+                // difficulty is higher, so let BlockChain compare it.
+            }
 
             changed = _blockChain.TrySynchronizeChain(
                 payload.Blocks,
@@ -1057,7 +1288,6 @@ public sealed class P2PService : IDisposable
 
                 processed++;
 
-                // New peers obtained from GET_PEERS are added to the queue.
                 foreach (var discoveredPeer in GetPeerSnapshot())
                 {
                     var discoveredKey =
@@ -1126,9 +1356,7 @@ public sealed class P2PService : IDisposable
 
     private async Task SynchronizePeerAsync(PeerNode peer)
     {
-        // --------------------------------------------------------
-        // 1. Exchange blockchain
-        // --------------------------------------------------------
+        // 1. Blockchain.
 
         var chainResponse = await SendRequestAsync(
             peer,
@@ -1144,54 +1372,22 @@ public sealed class P2PService : IDisposable
                 chainResponse.Data
             );
 
-            if (remotePayload is not null &&
-                remotePayload.Blocks is not null &&
-                remotePayload.Blocks.Count > 0)
+            if (remotePayload?.Blocks is { Count: > 0 })
             {
-                int localCount;
-
-                string? localTip;
-
-                lock (_blockChain.Chain)
-                {
-                    localCount = _blockChain.Chain.Count;
-                    localTip = _blockChain.Chain.LastOrDefault()?.Hash;
-                }
-
-                var remoteTip = remotePayload.Blocks.LastOrDefault()?.Hash;
-
-                bool differentTips = !string.Equals(
-                    localTip,
-                    remoteTip,
-                    StringComparison.OrdinalIgnoreCase
+                TryApplyChainPayload(
+                    remotePayload,
+                    out _
                 );
-
-                if (remotePayload.Blocks.Count > localCount ||
-                    (remotePayload.Blocks.Count == localCount &&
-                     differentTips))
-                {
-                    TryApplyChainPayload(
-                        remotePayload,
-                        out _
-                    );
-                }
-
-                // If our chain is longer, or a competing chain was
-                // rejected, send our current chain to the peer.
 
                 var currentPayload = CreateChainPayload();
 
-                bool shouldSendLocalChain =
-                    currentPayload.Blocks.Count >
-                        remotePayload.Blocks.Count ||
-                    (currentPayload.Blocks.Count ==
-                        remotePayload.Blocks.Count &&
-                     !string.Equals(
-                         currentPayload.Blocks.LastOrDefault()?.Hash,
-                         remoteTip,
-                         StringComparison.OrdinalIgnoreCase));
+                bool differentTips = !string.Equals(
+                    currentPayload.Blocks.LastOrDefault()?.Hash,
+                    remotePayload.Blocks.LastOrDefault()?.Hash,
+                    StringComparison.OrdinalIgnoreCase
+                );
 
-                if (shouldSendLocalChain)
+                if (differentTips)
                 {
                     await SendRequestAsync(
                         peer,
@@ -1202,9 +1398,7 @@ public sealed class P2PService : IDisposable
             }
         }
 
-        // --------------------------------------------------------
-        // 2. Exchange peer lists
-        // --------------------------------------------------------
+        // 2. Peer list.
 
         var peersResponse = await SendRequestAsync(
             peer,
@@ -1235,9 +1429,7 @@ public sealed class P2PService : IDisposable
             }
         }
 
-        // --------------------------------------------------------
-        // 3. Exchange Mempool
-        // --------------------------------------------------------
+        // 3. Mempool.
 
         var mempoolResponse = await SendRequestAsync(
             peer,
@@ -1271,7 +1463,6 @@ public sealed class P2PService : IDisposable
             return;
         }
 
-        // If already seen, do not broadcast it again.
         if (!RememberSeenTransaction(transaction.Id))
             return;
 
@@ -1299,8 +1490,6 @@ public sealed class P2PService : IDisposable
             block
         );
     }
-
-    // Compatibility with the previous implementation.
 
     public async Task SendBroadcastAsync<T>(
         string type,
@@ -1419,12 +1608,10 @@ public sealed class P2PService : IDisposable
             timeout.Token
         );
 
-        var response = await ReadMessageAsync(
+        return await ReadMessageAsync(
             stream,
             timeout.Token
         );
-
-        return response;
     }
 
     // ============================================================

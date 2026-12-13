@@ -123,6 +123,40 @@
       },
       "MerkleRoot": "",
       "MiningDuration": "00:00:00.0031129"
+    },
+    {
+      "Index": 6,
+      "TimeStamp": "2026-12-13T21:56:50.073965Z",
+      "PreviousHash": "0ddd00c9ee1408d07911c09c35c30cc4427f2b1c5b41ba1907fea955e21cde36",
+      "Hash": "0c21fde799d6ce6f0c8759dc1371e8c753ba860658e1bced91167daf4e3ef235",
+      "Nonce": 17,
+      "Difficulty": 1,
+      "Transactions": [
+        {
+          "Id": "871595f7",
+          "From": "c42d2f205d5a5c70",
+          "To": "52dc23b592add851",
+          "Amount": 10,
+          "Fee": 0.1,
+          "TimeStamp": "2026-12-13T21:55:05.9022366Z",
+          "IsCoinbase": false,
+          "PublicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEvXe3oacBawUDk1FWAL4RUxnYLOqrhW86QuEclEEFb7R5E7lA1b2qbaZTpk8WEnew/wH1NzWz0hR8k8iBDPA3Eg==",
+          "Signature": "DNyiAophtgWCPh2kju3eOjD1dqlFBrF6CzwF\u002BsjCRubWoS3x4uKy2Fyvv6U/yG9r8ZWUTXzcUdO/kDL7uwgayw=="
+        }
+      ],
+      "CoinbaseTransaction": {
+        "Id": "cb-6-173da527",
+        "From": "",
+        "To": "f0367481ec40e067",
+        "Amount": 50.1,
+        "Fee": 0,
+        "TimeStamp": "2026-12-13T21:56:50.0739549Z",
+        "IsCoinbase": true,
+        "PublicKey": "",
+        "Signature": ""
+      },
+      "MerkleRoot": "08fc1772bdf5db611bab8da3ecc479520717ab6a66456f36674ca877dc2f45f2",
+      "MiningDuration": "00:00:00.0031324"
     }
   ],
   "Mempool": [],
@@ -156,7 +190,7 @@
       "Ip": "127.0.0.1",
       "Port": 5002,
       "IsOnline": true,
-      "LatencyMilliseconds": 11.8809
+      "LatencyMilliseconds": null
     }
   ]
 }
