@@ -160,7 +160,8 @@ var stateLock = new object();
 
 using var p2pService = new P2PService(
     blockChain,
-    localPort
+    localPort,
+    transactionPool
 );
 
 // Restore known peers.

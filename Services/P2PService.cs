@@ -10,12 +10,13 @@ namespace BlockChainP33;
 public sealed class P2PService : IDisposable
 {
     private static readonly TimeSpan PeerTimeout =
-        TimeSpan.FromSeconds(3);
+        TimeSpan.FromSeconds(5);
 
     private readonly BlockChain _blockChain;
+    private readonly TransactionPool _transactionPool;
     private readonly TcpListener _listener;
-    private readonly List<PeerNode> _peers = new();
 
+    private readonly List<PeerNode> _peers = new();
     private readonly object _peerLock = new();
 
     private readonly CancellationTokenSource _cancellation = new();
@@ -23,17 +24,22 @@ public sealed class P2PService : IDisposable
     private Task? _listenTask;
     private bool _disposed;
 
-    // Event fired when the node state changes.
     public event Action? StateChanged;
 
-    public P2PService(BlockChain blockChain, int port)
+    public P2PService(
+        BlockChain blockChain,
+        int port,
+        TransactionPool transactionPool)
     {
         ArgumentNullException.ThrowIfNull(blockChain);
+        ArgumentNullException.ThrowIfNull(transactionPool);
 
         if (port is < 1 or > 65535)
             throw new ArgumentOutOfRangeException(nameof(port));
 
         _blockChain = blockChain;
+        _transactionPool = transactionPool;
+
         _listener = new TcpListener(IPAddress.Any, port);
     }
 
@@ -44,30 +50,31 @@ public sealed class P2PService : IDisposable
     public void AddPeer(string ip, string port)
     {
         if (!IPAddress.TryParse(ip, out var parsedIp))
-            throw new ArgumentException("Invalid peer IP address.", nameof(ip));
+            throw new ArgumentException("Invalid peer IP.", nameof(ip));
 
         if (!int.TryParse(port, out var parsedPort) ||
             parsedPort is < 1 or > 65535)
         {
-            throw new ArgumentException(
-                "Peer port must be between 1 and 65535.",
-                nameof(port)
-            );
+            throw new ArgumentException("Invalid peer port.", nameof(port));
         }
 
-        var normalizedIp = parsedIp.ToString();
+        string normalizedIp = parsedIp.ToString();
 
         bool added = false;
 
         lock (_peerLock)
         {
-            if (_peers.All(peer =>
-                    !string.Equals(
-                        peer.Ip,
-                        normalizedIp,
-                        StringComparison.OrdinalIgnoreCase
-                    ) ||
-                    peer.Port != parsedPort))
+            bool isSelf = IsOwnEndpoint(normalizedIp, parsedPort);
+
+            bool exists = _peers.Any(peer =>
+                peer.Port == parsedPort &&
+                string.Equals(
+                    peer.Ip,
+                    normalizedIp,
+                    StringComparison.OrdinalIgnoreCase
+                ));
+
+            if (!isSelf && !exists)
             {
                 _peers.Add(new PeerNode
                 {
@@ -90,6 +97,21 @@ public sealed class P2PService : IDisposable
         }
     }
 
+    private bool IsOwnEndpoint(string ip, int port)
+    {
+        var localEndpoint = (IPEndPoint)_listener.LocalEndpoint;
+
+        if (localEndpoint.Port != port)
+            return false;
+
+        if (!IPAddress.TryParse(ip, out var address))
+            return false;
+
+        return IPAddress.IsLoopback(address) ||
+               address.Equals(IPAddress.Any) ||
+               address.Equals(IPAddress.IPv6Any);
+    }
+
     public IReadOnlyList<PeerNode> GetPeerSnapshot()
     {
         lock (_peerLock)
@@ -106,6 +128,9 @@ public sealed class P2PService : IDisposable
 
     public void RestorePeers(IEnumerable<PeerNode> peers)
     {
+        if (peers is null)
+            return;
+
         foreach (var peer in peers)
         {
             if (peer is null)
@@ -113,10 +138,7 @@ public sealed class P2PService : IDisposable
 
             try
             {
-                AddPeer(
-                    peer.Ip,
-                    peer.Port.ToString()
-                );
+                AddPeer(peer.Ip, peer.Port.ToString());
             }
             catch (ArgumentException exception)
             {
@@ -127,7 +149,7 @@ public sealed class P2PService : IDisposable
         }
     }
 
-    private bool UpdatePeerStatus(
+    private void UpdatePeerStatus(
         string ip,
         int port,
         bool isOnline,
@@ -143,13 +165,14 @@ public sealed class P2PService : IDisposable
                     item.Ip,
                     ip,
                     StringComparison.OrdinalIgnoreCase
-                )
-            );
+                ));
 
             if (peer is null)
-                return false;
+                return;
 
-            changed = peer.IsOnline != isOnline;
+            changed =
+                peer.IsOnline != isOnline ||
+                peer.LatencyMilliseconds != latency;
 
             peer.IsOnline = isOnline;
             peer.LatencyMilliseconds = latency;
@@ -157,8 +180,6 @@ public sealed class P2PService : IDisposable
 
         if (changed)
             StateChanged?.Invoke();
-
-        return true;
     }
 
     // ============================================================
@@ -167,6 +188,9 @@ public sealed class P2PService : IDisposable
 
     public void StartListening()
     {
+        if (_listenTask is not null)
+            return;
+
         _listener.Start();
 
         _listenTask = Task.Run(ListenAsync);
@@ -188,65 +212,42 @@ public sealed class P2PService : IDisposable
         {
             try
             {
-                using var timeout =
-                    new CancellationTokenSource(PeerTimeout);
-
-                using var client = new TcpClient();
-
-                await client.ConnectAsync(
-                    peer.Ip,
-                    peer.Port,
-                    timeout.Token
+                var response = await SendRequestAsync(
+                    peer,
+                    type,
+                    data
                 );
 
-                await using var stream = client.GetStream();
-
-                var message = CreateMessage(type, data);
-
-                await WriteMessageAsync(
-                    stream,
-                    message,
-                    timeout.Token
-                );
-
-                var response = await ReadMessageAsync(
-                    stream,
-                    timeout.Token
-                );
-
-                if (response?.Type != "ACK" ||
-                    response.Data.ValueKind != JsonValueKind.True)
-                {
-                    UpdatePeerStatus(
-                        peer.Ip,
-                        peer.Port,
-                        false,
-                        null
-                    );
-
-                    Console.WriteLine(
-                        $"[P2P] {peer.Ip}:{peer.Port} rejected {type}."
-                    );
-
-                    continue;
-                }
+                bool accepted =
+                    response?.Type == "ACK" &&
+                    response.Data.ValueKind == JsonValueKind.True;
 
                 UpdatePeerStatus(
                     peer.Ip,
                     peer.Port,
-                    true,
+                    accepted,
                     null
                 );
 
-                Console.WriteLine(
-                    $"[P2P] Sent {type} to {peer.Ip}:{peer.Port}."
-                );
+                if (accepted)
+                {
+                    Console.WriteLine(
+                        $"[P2P] Sent {type} to {peer.Ip}:{peer.Port}."
+                    );
+                }
+                else
+                {
+                    Console.WriteLine(
+                        $"[P2P] {peer.Ip}:{peer.Port} rejected {type}."
+                    );
+                }
             }
             catch (Exception exception) when (
                 exception is IOException or
                 SocketException or
                 OperationCanceledException or
-                JsonException)
+                JsonException or
+                InvalidOperationException)
             {
                 UpdatePeerStatus(
                     peer.Ip,
@@ -256,10 +257,51 @@ public sealed class P2PService : IDisposable
                 );
 
                 Console.WriteLine(
-                    $"[P2P] Peer {peer.Ip}:{peer.Port} OFFLINE: {exception.Message}"
+                    $"[P2P] Peer {peer.Ip}:{peer.Port} OFFLINE: " +
+                    exception.Message
                 );
             }
         }
+
+        Console.WriteLine("[P2P] Broadcast completed.");
+    }
+
+    // ============================================================
+    // SEND REQUEST
+    // ============================================================
+
+    private async Task<NetworkMessage?> SendRequestAsync(
+        PeerNode peer,
+        string type,
+        object data)
+    {
+        using var timeout =
+            CancellationTokenSource.CreateLinkedTokenSource(
+                _cancellation.Token
+            );
+
+        timeout.CancelAfter(PeerTimeout);
+
+        using var client = new TcpClient();
+
+        await client.ConnectAsync(
+            peer.Ip,
+            peer.Port,
+            timeout.Token
+        );
+
+        await using var stream = client.GetStream();
+
+        await WriteMessageAsync(
+            stream,
+            CreateMessage(type, data),
+            timeout.Token
+        );
+
+        return await ReadMessageAsync(
+            stream,
+            timeout.Token
+        );
     }
 
     // ============================================================
@@ -282,37 +324,16 @@ public sealed class P2PService : IDisposable
 
             try
             {
-                using var timeout =
-                    new CancellationTokenSource(PeerTimeout);
-
-                using var client = new TcpClient();
-
-                await client.ConnectAsync(
-                    peer.Ip,
-                    peer.Port,
-                    timeout.Token
+                var response = await SendRequestAsync(
+                    peer,
+                    "PING",
+                    new { SentAtUtc = DateTime.UtcNow }
                 );
-
-                await using var stream = client.GetStream();
-
-                await WriteMessageAsync(
-                    stream,
-                    CreateMessage(
-                        "PING",
-                        new { SentAtUtc = DateTime.UtcNow }
-                    ),
-                    timeout.Token
-                );
-
-                var response = await ReadMessageAsync(
-                    stream,
-                    timeout.Token
-                );
-
-                stopwatch.Stop();
 
                 if (response?.Type != "PONG")
-                    throw new IOException("Peer returned no PONG response.");
+                    throw new IOException("No PONG response.");
+
+                stopwatch.Stop();
 
                 UpdatePeerStatus(
                     peer.Ip,
@@ -325,12 +346,15 @@ public sealed class P2PService : IDisposable
                     $"{peer.Ip}:{peer.Port} ONLINE — " +
                     $"{stopwatch.Elapsed.TotalMilliseconds:F2} ms"
                 );
+
+                await SynchronizePeerAsync(peer);
             }
             catch (Exception exception) when (
                 exception is IOException or
                 SocketException or
                 OperationCanceledException or
-                JsonException)
+                JsonException or
+                InvalidOperationException)
             {
                 stopwatch.Stop();
 
@@ -342,14 +366,208 @@ public sealed class P2PService : IDisposable
                 );
 
                 Console.WriteLine(
-                    $"{peer.Ip}:{peer.Port} OFFLINE — {exception.Message}"
+                    $"{peer.Ip}:{peer.Port} OFFLINE — " +
+                    exception.Message
                 );
             }
         }
     }
 
     // ============================================================
-    // LISTEN FOR CONNECTIONS
+    // SYNCHRONIZE PEER
+    // ============================================================
+
+    private async Task SynchronizePeerAsync(PeerNode peer)
+    {
+        try
+        {
+            // 1. BLOCKCHAIN
+
+            var chainResponse = await SendRequestAsync(
+                peer,
+                "GET_CHAIN",
+                new { }
+            );
+
+            if (chainResponse?.Type != "CHAIN")
+                throw new IOException("Invalid CHAIN response.");
+
+            var remoteChain =
+                chainResponse.Data.Deserialize<ChainPayload>();
+
+            if (remoteChain?.Blocks is null ||
+                remoteChain.Blocks.Count == 0)
+            {
+                throw new IOException("Invalid remote blockchain.");
+            }
+
+            var localBlocks = _blockChain.GetChainSnapshot();
+
+            if (remoteChain.Blocks.Count > localBlocks.Count)
+            {
+                bool accepted = _blockChain.TrySynchronizeChain(
+                    remoteChain.Blocks,
+                    remoteChain.Difficulty,
+                    out var reason
+                );
+
+                Console.WriteLine($"[SYNC] {reason}");
+
+                if (accepted)
+                    StateChanged?.Invoke();
+            }
+            else if (localBlocks.Count > remoteChain.Blocks.Count)
+            {
+                bool commonPrefix = true;
+
+                for (int i = 0; i < remoteChain.Blocks.Count; i++)
+                {
+                    if (localBlocks[i].Hash != remoteChain.Blocks[i].Hash)
+                    {
+                        commonPrefix = false;
+                        break;
+                    }
+                }
+
+                if (commonPrefix)
+                {
+                    var payload = new ChainPayload
+                    {
+                        Difficulty = _blockChain.Difficulty,
+                        Blocks = localBlocks
+                    };
+
+                    var response = await SendRequestAsync(
+                        peer,
+                        "CHAIN",
+                        payload
+                    );
+
+                    if (response?.Type == "ACK")
+                    {
+                        Console.WriteLine(
+                            $"[SYNC] Sent {localBlocks.Count} blocks to " +
+                            $"{peer.Ip}:{peer.Port}."
+                        );
+                    }
+                    else
+                    {
+                        Console.WriteLine("[SYNC] Remote chain rejected.");
+                    }
+                }
+                else
+                {
+                    Console.WriteLine("[SYNC] Chain conflict detected.");
+                }
+            }
+            else
+            {
+                bool identical = localBlocks
+                    .Zip(remoteChain.Blocks)
+                    .All(pair => pair.First.Hash == pair.Second.Hash);
+
+                Console.WriteLine(
+                    identical
+                        ? "[SYNC] Chains are identical."
+                        : "[SYNC] Chain conflict detected."
+                );
+            }
+
+            // 2. DISCOVER PEERS
+
+            var peersResponse = await SendRequestAsync(
+                peer,
+                "GET_PEERS",
+                new { }
+            );
+
+            if (peersResponse?.Type == "PEERS")
+            {
+                var discovered =
+                    peersResponse.Data.Deserialize<List<PeerNode>>()
+                    ?? new List<PeerNode>();
+
+                foreach (var discoveredPeer in discovered)
+                {
+                    if (discoveredPeer is null)
+                        continue;
+
+                    try
+                    {
+                        AddPeer(
+                            discoveredPeer.Ip,
+                            discoveredPeer.Port.ToString()
+                        );
+                    }
+                    catch (ArgumentException exception)
+                    {
+                        Console.WriteLine(
+                            $"[P2P] Invalid peer: {exception.Message}"
+                        );
+                    }
+                }
+            }
+
+            // 3. MEMPOOL
+
+            var mempoolResponse = await SendRequestAsync(
+                peer,
+                "GET_MEMPOOL",
+                new { }
+            );
+
+            if (mempoolResponse?.Type == "MEMPOOL")
+            {
+                var received =
+                    mempoolResponse.Data.Deserialize<List<Transaction>>()
+                    ?? new List<Transaction>();
+
+                var confirmedIds = _blockChain.Chain
+                    .SelectMany(block => block.Transactions)
+                    .Select(transaction => transaction.Id)
+                    .ToHashSet(StringComparer.Ordinal);
+
+                var combined = _transactionPool.Transactions
+                    .Concat(received)
+                    .Where(transaction =>
+                        transaction is not null &&
+                        !confirmedIds.Contains(transaction.Id))
+                    .GroupBy(
+                        transaction => transaction.Id,
+                        StringComparer.Ordinal
+                    )
+                    .Select(group => group.First())
+                    .ToList();
+
+                _transactionPool.Restore(
+                    combined,
+                    _blockChain.GetBalances(),
+                    confirmedIds
+                );
+
+                StateChanged?.Invoke();
+
+                Console.WriteLine(
+                    $"[SYNC] Mempool synchronized: {combined.Count} transactions."
+                );
+            }
+        }
+        catch (Exception exception) when (
+            exception is IOException or
+            SocketException or
+            OperationCanceledException or
+            JsonException or
+            InvalidOperationException)
+        {
+            Console.WriteLine(
+                $"[SYNC] Failed with {peer.Ip}:{peer.Port}: " +
+                exception.Message
+            );
+        }
+    }
+
+    // ============================================================
+    // LISTEN
     // ============================================================
 
     private async Task ListenAsync()
@@ -378,14 +596,12 @@ public sealed class P2PService : IDisposable
                 break;
             }
 
-            _ = Task.Run(
-                () => HandleClientAsync(client)
-            );
+            _ = Task.Run(() => HandleClientAsync(client));
         }
     }
 
     // ============================================================
-    // HANDLE INCOMING CLIENT
+    // HANDLE CLIENT
     // ============================================================
 
     private async Task HandleClientAsync(TcpClient client)
@@ -395,9 +611,16 @@ public sealed class P2PService : IDisposable
         {
             try
             {
+                using var timeout =
+                    CancellationTokenSource.CreateLinkedTokenSource(
+                        _cancellation.Token
+                    );
+
+                timeout.CancelAfter(PeerTimeout);
+
                 var request = await ReadMessageAsync(
                     stream,
-                    _cancellation.Token
+                    timeout.Token
                 );
 
                 if (request is null)
@@ -408,7 +631,7 @@ public sealed class P2PService : IDisposable
                 await WriteMessageAsync(
                     stream,
                     response,
-                    _cancellation.Token
+                    timeout.Token
                 );
             }
             catch (Exception exception) when (
@@ -416,7 +639,8 @@ public sealed class P2PService : IDisposable
                 JsonException or
                 OperationCanceledException or
                 SocketException or
-                InvalidOperationException)
+                InvalidOperationException or
+                ArgumentException)
             {
                 Console.WriteLine(
                     $"[P2P] Receive error: {exception.Message}"
@@ -426,7 +650,7 @@ public sealed class P2PService : IDisposable
     }
 
     // ============================================================
-    // PROCESS NETWORK MESSAGE
+    // PROCESS MESSAGE
     // ============================================================
 
     private NetworkMessage ProcessMessage(
@@ -434,50 +658,100 @@ public sealed class P2PService : IDisposable
     {
         switch (networkMessage.Type.ToUpperInvariant())
         {
-            // ----------------------------------------------------
-            // PING
-            // ----------------------------------------------------
-
             case "PING":
-            {
                 return CreateMessage(
                     "PONG",
-                    new
-                    {
-                        SentAtUtc = DateTime.UtcNow
-                    }
+                    new { SentAtUtc = DateTime.UtcNow }
                 );
-            }
-
-            // ----------------------------------------------------
-            // PONG
-            // ----------------------------------------------------
 
             case "PONG":
+                return CreateMessage("ACK", true);
+
+            case "GET_CHAIN":
+                return CreateMessage(
+                    "CHAIN",
+                    new ChainPayload
+                    {
+                        Difficulty = _blockChain.Difficulty,
+                        Blocks = _blockChain.GetChainSnapshot()
+                    }
+                );
+
+            case "CHAIN":
             {
+                var payload =
+                    networkMessage.Data.Deserialize<ChainPayload>();
+
+                if (payload?.Blocks is null)
+                    return CreateMessage("NACK", "Invalid chain payload.");
+
+                bool accepted = _blockChain.TrySynchronizeChain(
+                    payload.Blocks,
+                    payload.Difficulty,
+                    out var reason
+                );
+
+                if (!accepted)
+                    return CreateMessage("NACK", reason);
+
+                Console.WriteLine($"[SYNC] {reason}");
+
+                StateChanged?.Invoke();
+
                 return CreateMessage("ACK", true);
             }
 
-            // ----------------------------------------------------
-            // BLOCK
-            // ----------------------------------------------------
+            case "GET_PEERS":
+                return CreateMessage("PEERS", GetPeerSnapshot());
+
+            case "GET_MEMPOOL":
+                return CreateMessage(
+                    "MEMPOOL",
+                    _transactionPool.Transactions.ToList()
+                );
+
+            case "MEMPOOL":
+            {
+                var received =
+                    networkMessage.Data.Deserialize<List<Transaction>>()
+                    ?? new List<Transaction>();
+
+                var confirmedIds = _blockChain.Chain
+                    .SelectMany(block => block.Transactions)
+                    .Select(transaction => transaction.Id)
+                    .ToHashSet(StringComparer.Ordinal);
+
+                var combined = _transactionPool.Transactions
+                    .Concat(received)
+                    .Where(transaction =>
+                        transaction is not null &&
+                        !confirmedIds.Contains(transaction.Id))
+                    .GroupBy(
+                        transaction => transaction.Id,
+                        StringComparer.Ordinal
+                    )
+                    .Select(group => group.First())
+                    .ToList();
+
+                _transactionPool.Restore(
+                    combined,
+                    _blockChain.GetBalances(),
+                    confirmedIds
+                );
+
+                StateChanged?.Invoke();
+
+                return CreateMessage("ACK", true);
+            }
 
             case "BLOCK":
             {
                 var block = networkMessage.Data.Deserialize<Block>();
 
                 if (block is null)
-                {
-                    return CreateMessage(
-                        "NACK",
-                        "Block payload is empty."
-                    );
-                }
+                    return CreateMessage("NACK", "Empty block.");
 
-                // TryAddBlock performs its own chain locking
-                // and validates the received block.
-
-                var accepted = _blockChain.TryAddBlock(
+                bool accepted = _blockChain.TryAddBlock(
                     block,
                     out var reason
                 );
@@ -488,33 +762,23 @@ public sealed class P2PService : IDisposable
                         $"[P2P] Block {block.Index} rejected: {reason}"
                     );
 
-                    return CreateMessage(
-                        "NACK",
-                        reason
-                    );
+                    return CreateMessage("NACK", reason);
                 }
 
                 Console.WriteLine(
-                    $"[P2P] Block {block.Index} received and accepted."
+                    $"[P2P] Block {block.Index} accepted."
                 );
 
-                // Save the changes received from another node.
                 StateChanged?.Invoke();
 
                 return CreateMessage("ACK", true);
             }
 
-            // ----------------------------------------------------
-            // UNKNOWN MESSAGE
-            // ----------------------------------------------------
-
             default:
-            {
                 return CreateMessage(
                     "NACK",
                     $"Unknown message type: {networkMessage.Type}"
                 );
-            }
         }
     }
 
@@ -543,6 +807,9 @@ public sealed class P2PService : IDisposable
         CancellationToken cancellationToken)
     {
         var payload = JsonSerializer.SerializeToUtf8Bytes(message);
+
+        if (payload.Length > 4_000_000)
+            throw new IOException("Message is too large.");
 
         var header = new byte[sizeof(int)];
 
@@ -579,14 +846,10 @@ public sealed class P2PService : IDisposable
             cancellationToken
         );
 
-        var length = BinaryPrimitives.ReadInt32BigEndian(header);
+        int length = BinaryPrimitives.ReadInt32BigEndian(header);
 
         if (length is <= 0 or > 4_000_000)
-        {
-            throw new IOException(
-                "Invalid P2P message length."
-            );
-        }
+            throw new IOException("Invalid P2P message length.");
 
         var payload = new byte[length];
 
@@ -595,9 +858,7 @@ public sealed class P2PService : IDisposable
             cancellationToken
         );
 
-        return JsonSerializer.Deserialize<NetworkMessage>(
-            payload
-        );
+        return JsonSerializer.Deserialize<NetworkMessage>(payload);
     }
 
     // ============================================================
@@ -617,13 +878,10 @@ public sealed class P2PService : IDisposable
 
         try
         {
-            _listenTask?.Wait(
-                TimeSpan.FromSeconds(1)
-            );
+            _listenTask?.Wait(TimeSpan.FromSeconds(2));
         }
         catch (AggregateException)
         {
-            // Listener task has already stopped.
         }
 
         _cancellation.Dispose();

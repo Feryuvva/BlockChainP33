@@ -47,6 +47,113 @@ public class BlockChain
     }
 
     // ============================================================
+    // GET A SAFE COPY OF THE BLOCKCHAIN
+    // ============================================================
+
+    public List<Block> GetChainSnapshot()
+    {
+        lock (Chain)
+        {
+            var json = System.Text.Json.JsonSerializer.Serialize(Chain);
+
+            return System.Text.Json.JsonSerializer.Deserialize<List<Block>>(json)
+                   ?? new List<Block>();
+        }
+    }
+
+    // ============================================================
+    // SYNCHRONIZE WITH A LONGER VALID CHAIN
+    // ============================================================
+
+    public bool TrySynchronizeChain(
+        IEnumerable<Block> receivedBlocks,
+        int receivedDifficulty,
+        out string reason)
+    {
+        reason = string.Empty;
+
+        if (receivedBlocks is null)
+        {
+            reason = "Received chain is null.";
+            return false;
+        }
+
+        if (receivedDifficulty is < 0 or > 64)
+        {
+            reason = "Invalid received difficulty.";
+            return false;
+        }
+
+        List<Block> candidate;
+
+        try
+        {
+            candidate = receivedBlocks.ToList();
+
+            if (candidate.Count == 0 || candidate.Any(block => block is null))
+            {
+                reason = "Received chain is empty or contains null blocks.";
+                return false;
+            }
+        }
+        catch (Exception exception)
+        {
+            reason = exception.Message;
+            return false;
+        }
+
+        lock (Chain)
+        {
+            if (candidate.Count <= Chain.Count)
+            {
+                reason = "Received chain is not longer than the local chain.";
+                return false;
+            }
+
+            // Existing blocks must match exactly.
+            for (int i = 0; i < Chain.Count; i++)
+            {
+                if (candidate[i].Hash != Chain[i].Hash)
+                {
+                    reason = $"Chain conflict at block {i}.";
+                    return false;
+                }
+            }
+
+            var originalChain = Chain.ToList();
+            var originalDifficulty = Difficulty;
+
+            try
+            {
+                Chain.Clear();
+                Chain.AddRange(candidate);
+
+                if (!IsChainValid())
+                {
+                    throw new InvalidDataException(
+                        "Received chain failed full validation."
+                    );
+                }
+
+                Difficulty = receivedDifficulty;
+
+                reason = "Blockchain synchronized successfully.";
+                return true;
+            }
+            catch (Exception exception)
+            {
+                Chain.Clear();
+                Chain.AddRange(originalChain);
+                Difficulty = originalDifficulty;
+
+                reason = exception.Message;
+                return false;
+            }
+        }
+    }
+
+
+    // ============================================================
     // RESTORE BLOCKCHAIN
     // ============================================================
 
