@@ -1,0 +1,15 @@
+# Сборка и промежуточные файлы .NET
+bin/
+obj/
+
+
+.vs/
+*.user
+*.suo
+
+
+.idea/
+.vscode/
+
+.env
+.env.*
